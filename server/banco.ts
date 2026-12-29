@@ -81,6 +81,35 @@ const MIGRACOES: ((db: Banco) => void)[] = [
       CREATE INDEX lancamentos_compra ON lancamentos(compra_id) WHERE compra_id IS NOT NULL;
     `);
   },
+  // Repetições. O índice único garante um só lançamento por data prevista.
+  (db) => {
+    db.exec(`
+      CREATE TABLE recorrencias (
+        id TEXT PRIMARY KEY,
+        tipo TEXT NOT NULL CHECK (tipo IN ('entrada','saida','transferencia')),
+        valor INTEGER NOT NULL CHECK (valor > 0),
+        descricao TEXT NOT NULL DEFAULT '',
+        categoria_id TEXT REFERENCES categorias(id),
+        conta_id TEXT NOT NULL REFERENCES contas(id),
+        conta_destino_id TEXT REFERENCES contas(id),
+        inicio TEXT NOT NULL,
+        frequencia TEXT NOT NULL CHECK (frequencia IN ('semanal','mensal','anual')),
+        fim TEXT,
+        pausada_desde TEXT,
+        criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL, excluido_em TEXT
+      ) STRICT;
+      CREATE TABLE recorrencias_puladas (
+        recorrencia_id TEXT NOT NULL REFERENCES recorrencias(id),
+        data TEXT NOT NULL,
+        criado_em TEXT NOT NULL,
+        PRIMARY KEY (recorrencia_id, data)
+      ) STRICT;
+      ALTER TABLE lancamentos ADD COLUMN recorrencia_id TEXT REFERENCES recorrencias(id);
+      ALTER TABLE lancamentos ADD COLUMN prevista TEXT;
+      CREATE UNIQUE INDEX lancamentos_prevista ON lancamentos(recorrencia_id, prevista)
+        WHERE recorrencia_id IS NOT NULL AND excluido_em IS NULL;
+    `);
+  },
 ];
 
 /** `versao` só é usada nos testes, para criar um banco antigo. */

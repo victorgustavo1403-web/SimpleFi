@@ -58,5 +58,6 @@ tests/    unit, api e e2e
 - Compra no cartão conta como saída no dia da compra. Pagar a fatura é uma transferência da conta para o cartão, então não conta de novo.
 - Compra no dia do fechamento entra na fatura seguinte. Se o fechamento mudar, faturas já fechadas ficam como estavam.
 - Cada parcela é um lançamento no seu mês e na sua fatura. O total da compra ocupa o limite desde o início, e a sobra dos centavos fica na primeira.
+- Previsto não é gravado: é calculado a partir da repetição e some quando é confirmado ou pulado. Excluir o lançamento confirmado traz o previsto de volta.
 - O saldo soma só as contas. A dívida do cartão aparece na fatura e no limite disponível.
 - Lançamento com data futura só entra no saldo quando a data chega.

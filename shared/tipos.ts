@@ -28,6 +28,11 @@ export const esquemaLancamento = z.discriminatedUnion("tipo", [esquemaMovimento,
 export const esquemaParcelas = z.int("Número de parcelas inválido").min(1, "Número de parcelas inválido")
   .max(MAX_PARCELAS, `Use até ${MAX_PARCELAS} parcelas`).default(1);
 
+export const esquemaRepeticao = z.object({
+  frequencia: z.enum(["semanal", "mensal", "anual"], "Escolha de quanto em quanto tempo repete"),
+  fim: z.string().refine(dataValida, "Data final inválida").nullable().default(null),
+});
+
 export const esquemaConta = z.object({
   nome: z.string("Dê um nome para a conta").trim().min(1, "Dê um nome para a conta").max(40, "Use até 40 caracteres"),
   /** Pode ser negativo, como em uma conta no cheque especial. */
@@ -57,6 +62,17 @@ export type Lancamento = DadosLancamento & {
   parcelas: number | null;
 };
 export type Tipo = DadosLancamento["tipo"];
+export type Repeticao = z.infer<typeof esquemaRepeticao>;
+export type Frequencia = Repeticao["frequencia"];
+/** `data` é o início da repetição */
+export type Recorrencia = DadosLancamento & Repeticao & {
+  id: string;
+  pausada: boolean;
+  /** Próxima data sem confirmar, ou null se a repetição terminou */
+  proxima: string | null;
+};
+/** `data` é a data prevista. Não conta em saldo, totais nem fatura até ser confirmado. */
+export type Previsto = DadosLancamento & { recorrenciaId: string };
 export type DadosConta = z.infer<typeof esquemaConta>;
 export type DadosCartao = z.infer<typeof esquemaCartao>;
 export type DadosPagamento = z.infer<typeof esquemaPagamento>;
@@ -105,4 +121,6 @@ export interface Mes {
   /** Saldo de todas as contas até hoje, sem os cartões. Lançamento com data futura ainda não conta. */
   saldo: number;
   lancamentos: Lancamento[];
+  /** No mês atual, inclui os atrasados de meses anteriores */
+  previstos: Previsto[];
 }

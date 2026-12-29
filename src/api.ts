@@ -1,5 +1,5 @@
 import type {
-  Backup, Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, Escopo, FaturaDetalhada, Lancamento, Mes,
+  Backup, Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, Escopo, FaturaDetalhada, Lancamento, Mes, Recorrencia, Repeticao,
 } from "../shared/tipos.ts";
 
 async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promise<T> {
@@ -31,6 +31,16 @@ export const api = {
   editarCartao: (id: string, d: DadosCartao) => pedir<Cartao>(`/cartoes/${id}`, "PUT", d),
   fatura: (id: string, mes: string) => pedir<FaturaDetalhada>(`/cartoes/${id}/faturas/${mes}`),
   pagarFatura: (id: string, mes: string, d: DadosPagamento) => pedir<Lancamento>(`/cartoes/${id}/faturas/${mes}/pagamentos`, "POST", d),
+  recorrentes: () => pedir<Recorrencia[]>("/recorrentes"),
+  criarRecorrente: (d: DadosLancamento & Repeticao) => pedir<Recorrencia>("/recorrentes", "POST", d),
+  editarRecorrente: (id: string, d: DadosLancamento & Repeticao) => pedir<Recorrencia>(`/recorrentes/${id}`, "PUT", d),
+  confirmarPrevisto: (id: string, prevista: string, d: DadosLancamento) => pedir<Lancamento>(`/recorrentes/${id}/confirmar`, "POST", { ...d, prevista }),
+  pularPrevisto: (id: string, prevista: string) => pedir<void>(`/recorrentes/${id}/pular`, "POST", { prevista }),
+  despularPrevisto: (id: string, prevista: string) => pedir<void>(`/recorrentes/${id}/despular`, "POST", { prevista }),
+  pausarRecorrente: (id: string) => pedir<void>(`/recorrentes/${id}/pausar`, "POST"),
+  retomarRecorrente: (id: string) => pedir<void>(`/recorrentes/${id}/retomar`, "POST"),
+  encerrarRecorrente: (id: string) => pedir<void>(`/recorrentes/${id}`, "DELETE"),
+  restaurarRecorrente: (id: string) => pedir<Recorrencia>(`/recorrentes/${id}/restaurar`, "POST"),
   backups: () => pedir<Backup[]>("/backups"),
   fazerBackup: () => pedir<Backup>("/backups", "POST"),
   restaurarBackup: (arquivo: string) => pedir<void>(`/backups/${arquivo}/restaurar`, "POST"),

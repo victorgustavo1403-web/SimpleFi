@@ -7,6 +7,7 @@ import type { Backups } from "./backup.ts";
 import type { Banco } from "./banco.ts";
 import { montarCsv } from "./csv.ts";
 import { ErroDeUso } from "./erros.ts";
+import { recorrentes } from "./recorrentes.ts";
 import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento, esquemaParcelas } from "../shared/tipos.ts";
 import type {
   Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
@@ -161,6 +162,19 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
     return conta;
   }
 
+  const repeticoes = recorrentes(app, {
+    db, hoje, validar,
+    lancar(d, recorrenciaId, prevista) {
+      const id = randomUUID();
+      const agora = new Date().toISOString();
+      db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, fatura,
+                                           recorrencia_id, prevista, criado_em, atualizado_em)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d), recorrenciaId, prevista, agora, agora);
+      return buscar(id)!;
+    },
+  });
+
   const totais = (mes: string) =>
     db.prepare(`
       SELECT COALESCE(SUM(CASE WHEN tipo = 'entrada' THEN valor END), 0) AS entradas,
@@ -273,6 +287,7 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
     if (contas.find((c) => c.id === id)!.saldo !== 0)
       throw tipo === "cartao" ? new ErroDeUso(400, "Quite todas as faturas antes de arquivar o cartão")
         : new ErroDeUso(400, "Zere o saldo antes de arquivar, contando os lançamentos futuros. Você pode transferir para outra conta.");
+    if (repeticoes.usaConta(id)) throw new ErroDeUso(400, "Há lançamentos recorrentes aqui. Encerre ou troque a conta deles antes de arquivar.");
     const agora = new Date().toISOString();
     db.prepare("UPDATE contas SET arquivado_em = ?, atualizado_em = ? WHERE id = ?").run(agora, agora, id);
     res.json(buscarConta(id));
@@ -294,7 +309,7 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
       WHERE excluido_em IS NULL AND data >= ? AND data < ?
       ORDER BY data DESC, criado_em DESC, rowid DESC`)
       .all(`${mes}-01`, `${somarMeses(mes, 1)}-01`) as Lancamento[];
-    res.json({ mes, ...totais(mes), anterior: totais(somarMeses(mes, -1)), saldo, lancamentos } satisfies Mes);
+    res.json({ mes, ...totais(mes), anterior: totais(somarMeses(mes, -1)), saldo, lancamentos, previstos: repeticoes.previstos(mes) } satisfies Mes);
   });
 
   app.post("/api/lancamentos", (req, res) => {
@@ -353,6 +368,10 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
   });
 
   app.post("/api/lancamentos/:id/restaurar", (req: Request<{ id: string }>, res) => {
+    const refeito = db.prepare(`
+      SELECT 1 FROM lancamentos a JOIN lancamentos b ON b.recorrencia_id = a.recorrencia_id AND b.prevista = a.prevista
+      WHERE a.id = ? AND b.id <> a.id AND b.excluido_em IS NULL`).get(req.params.id);
+    if (refeito) throw new ErroDeUso(400, "Este previsto já foi confirmado de novo");
     // Parcelas excluídas juntas (mesmo horário) voltam juntas
     const r = db.prepare(`
       UPDATE lancamentos SET excluido_em = NULL, atualizado_em = ?

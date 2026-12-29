@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Database, Moon, Plus, Scale, Search, Sun, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, Database, Moon, Plus, Repeat, Scale, Search, Sun, Wallet } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { api } from "./api.ts";
 import { FormCartao } from "./FormCartao.tsx";
 import { FormConta } from "./FormConta.tsx";
 import { FormLancamento } from "./FormLancamento.tsx";
+import type { Modo, Opcoes } from "./FormLancamento.tsx";
 import { JanelaDados } from "./JanelaDados.tsx";
 import { JanelaFatura } from "./JanelaFatura.tsx";
+import { JanelaRecorrentes } from "./JanelaRecorrentes.tsx";
 import { restante } from "../shared/cartao.ts";
 import { dataLocal, diaMes, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
 import { formatarCentavos } from "../shared/dinheiro.ts";
-import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lancamento, Mes, Tipo } from "../shared/tipos.ts";
+import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lancamento, Mes, Previsto, Tipo } from "../shared/tipos.ts";
 
 const semAcento = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
@@ -59,12 +61,14 @@ export function App() {
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [contas, setContas] = useState<Conta[]>([]);
   const [cartoes, setCartoes] = useState<Cartao[]>([]);
-  const [form, setForm] = useState<{ editando: Lancamento | null } | null>(null);
+  const [form, setForm] = useState<Modo | null>(null);
+  const [recorrentesAbertos, setRecorrentesAbertos] = useState(false);
+  const [confirmando, setConfirmando] = useState(false);
   const [formConta, setFormConta] = useState<{ editando: Conta | null } | null>(null);
   const [formCartao, setFormCartao] = useState<{ editando: Cartao | null } | null>(null);
   const [fatura, setFatura] = useState<{ cartaoId: string; mes: string } | null>(null);
   const [dadosAbertos, setDadosAbertos] = useState(false);
-  const [aviso, setAviso] = useState<{ texto: string; desfazer?: string } | null>(null);
+  const [aviso, setAviso] = useState<{ texto: string; desfazer?: () => Promise<string> } | null>(null);
   const [erro, setErro] = useState("");
   const [busca, setBusca] = useState("");
   const [filtroTipo, setFiltroTipo] = useState<"todos" | Tipo>("todos");
@@ -118,26 +122,94 @@ export function App() {
     setFiltroCategoria("");
   }
 
-  async function salvar(d: DadosLancamento, parcelas: number, escopo: Escopo) {
-    if (form?.editando) await api.editar(form.editando.id, d, escopo);
-    else {
-      await api.criar(d, parcelas);
+  async function salvar(d: DadosLancamento, { parcelas, escopo, repeticao }: Opcoes) {
+    if (!form) return;
+    if (form.tipo === "confirmar") return confirmar(form.previsto, d);
+    if (form.tipo === "recorrente") {
+      await api.editarRecorrente(form.recorrencia.id, { ...d, ...repeticao! });
+      return concluir("Recorrente atualizado");
+    }
+    let texto: string;
+    if (form.tipo === "editar") {
+      await api.editar(form.lancamento.id, d, escopo);
+      texto = !form.lancamento.compraId ? "Lançamento atualizado" : escopo === "esta" ? "Parcela atualizada" : "Parcelas atualizadas";
+    } else {
+      if (repeticao) await api.criarRecorrente({ ...d, ...repeticao });
+      else await api.criar(d, parcelas);
       if (d.tipo !== "transferencia") ultimaConta.guardar(d.contaId);
+      texto = repeticao ? "Repetição criada" : parcelas > 1 ? `Compra lançada em ${parcelas} parcelas` : "Lançamento salvo";
     }
     setForm(null);
-    const parcela = form?.editando?.compraId;
-    setAviso({
-      texto: parcela ? (escopo === "esta" ? "Parcela atualizada" : "Parcelas atualizadas")
-        : form?.editando ? "Lançamento atualizado"
-        : parcelas > 1 ? `Compra lançada em ${parcelas} parcelas` : "Lançamento salvo",
-    });
+    setAviso({ texto });
+    await irPara(d);
+  }
+
+  /** Mostra o mês em que o lançamento ficou. */
+  async function irPara(d: DadosLancamento) {
     const destino = d.data.slice(0, 7);
     if (destino === mes) await carregar(mes);
     else mudarMes(destino);
   }
 
+  async function concluir(texto: string, desfazer?: () => Promise<string>) {
+    setForm(null);
+    setAviso({ texto, desfazer });
+    await carregar(mes);
+  }
+
+  async function confirmar(p: Previsto, d: DadosLancamento) {
+    const l = await api.confirmarPrevisto(p.recorrenciaId, p.data, d);
+    setForm(null);
+    setAviso({ texto: "Lançamento confirmado", desfazer: async () => { await api.excluir(l.id); return "Voltou a ser previsto"; } });
+    await irPara(d);
+  }
+
+  /** Um toque: usa o valor e a data previstos. */
+  async function confirmarDireto(p: Previsto) {
+    setConfirmando(true);
+    try {
+      await api.confirmarPrevisto(p.recorrenciaId, p.data, p)
+        .then((l) => concluir("Lançamento confirmado", async () => { await api.excluir(l.id); return "Voltou a ser previsto"; }));
+    } catch (e) {
+      setAviso({ texto: (e as Error).message });
+      await carregar(mes);
+    }
+    setConfirmando(false);
+  }
+
+  /** Ações extras do formulário, conforme o que está aberto */
+  function acoesDoForm() {
+    if (form?.tipo === "confirmar") {
+      const { recorrenciaId: id, data } = form.previsto;
+      return [{
+        rotulo: "Pular desta vez",
+        executar: async () => {
+          await api.pularPrevisto(id, data);
+          await concluir("Previsto pulado", async () => { await api.despularPrevisto(id, data); return "Previsto de volta"; });
+        },
+      }];
+    }
+    if (form?.tipo === "recorrente") {
+      const { id, pausada } = form.recorrencia;
+      return [
+        pausada
+          ? { rotulo: "Retomar", executar: async () => { await api.retomarRecorrente(id); await concluir("Repetição retomada"); } }
+          : { rotulo: "Pausar", executar: async () => { await api.pausarRecorrente(id); await concluir("Repetição pausada"); } },
+        {
+          rotulo: "Encerrar",
+          executar: async () => {
+            await api.encerrarRecorrente(id);
+            await concluir("Repetição encerrada", async () => { await api.restaurarRecorrente(id); return "Repetição de volta"; });
+          },
+        },
+      ];
+    }
+    return undefined;
+  }
+
   async function excluir(escopo: Escopo) {
-    const l = form!.editando!;
+    if (form?.tipo !== "editar") return;
+    const l = form.lancamento;
     await excluirPorId(l.id, !l.compraId ? "Lançamento excluído" : escopo === "esta" ? "Parcela excluída" : "Parcelas excluídas", escopo);
   }
 
@@ -145,14 +217,14 @@ export function App() {
     await api.excluir(id, escopo);
     setForm(null);
     setFatura(null);
-    setAviso({ texto, desfazer: id });
+    setAviso({ texto, desfazer: async () => { await api.restaurar(id); return "Lançamento de volta"; } });
     await carregar(mes);
   }
 
   /** Pagamento de fatura abre a fatura; o resto abre o formulário. */
   function abrirLancamento(l: Lancamento) {
     if (l.tipo === "transferencia" && l.fatura) setFatura({ cartaoId: l.contaDestinoId, mes: l.fatura });
-    else setForm({ editando: l });
+    else setForm({ tipo: "editar", lancamento: l });
   }
 
   async function concluirConta(acao: Promise<unknown>, texto: string) {
@@ -164,10 +236,9 @@ export function App() {
     await carregar(mes);
   }
 
-  async function desfazer(id: string) {
+  async function desfazer(acao: () => Promise<string>) {
     try {
-      await api.restaurar(id);
-      setAviso({ texto: "Lançamento de volta" });
+      setAviso({ texto: await acao() });
       await carregar(mes);
     } catch (e) {
       setAviso({ texto: (e as Error).message });
@@ -219,6 +290,9 @@ export function App() {
       <header className="topo">
         <span className="marca">SimpleFi.</span>
         <span className="topo-botoes">
+        <button className="botao-icone" onClick={() => setRecorrentesAbertos(true)} aria-label="Recorrentes" title="Recorrentes">
+          <Repeat size={18} />
+        </button>
         <button className="botao-icone" onClick={() => setDadosAbertos(true)} aria-label="Backup e exportação" title="Backup e exportação">
           <Database size={18} />
         </button>
@@ -240,7 +314,7 @@ export function App() {
               <button onClick={() => mudarMes(hoje.slice(0, 7))} disabled={mes === hoje.slice(0, 7)}>Este mês</button>
               <button onClick={() => mudarMes(somarMeses(mes, 1))} aria-label="Próximo mês"><ChevronRight size={18} /></button>
             </nav>
-            <button className="botao botao-novo" aria-label="Novo lançamento" disabled={!pronto} onClick={() => setForm({ editando: null })}>
+            <button className="botao botao-novo" aria-label="Novo lançamento" disabled={!pronto} onClick={() => setForm({ tipo: "novo" })}>
               <Plus size={20} /><span>Novo lançamento</span>
             </button>
           </div>
@@ -312,6 +386,40 @@ export function App() {
                     </ul>
                   </details>
                 )}
+              </section>
+            )}
+
+            {atual.previstos.length > 0 && (
+              <section className="cartao contas" aria-labelledby="t-previstos">
+                <div className="cartao-topo">
+                  <h2 id="t-previstos">Previstos</h2>
+                  <small className="form-nota">Só contam depois de confirmados</small>
+                </div>
+                <ul>
+                  {atual.previstos.map((p) => {
+                    const c = p.tipo === "transferencia" ? undefined : porId.get(p.categoriaId);
+                    const nome = p.descricao || (c?.nome ?? "Transferência");
+                    return (
+                      <li key={`${p.recorrenciaId} ${p.data}`} className="previsto">
+                        <button className="lancamento" title="Ajustar ou pular" disabled={!pronto} onClick={() => setForm({ tipo: "confirmar", previsto: p })}>
+                          <i style={{ background: c?.cor ?? "var(--suave)" }} />
+                          <span className="lancamento-texto">
+                            <b>{nome}</b>
+                            <small>
+                              {p.data < hoje && <span className="atrasado">Atrasado, </span>}
+                              {p.data === hoje ? "Hoje" : diaMes(p.data)}{mostrarConta && ` · ${contaPorId.get(p.contaId)?.nome}`}
+                            </small>
+                          </span>
+                          <span className={`lancamento-valor ${p.tipo}`}>
+                            {p.tipo === "transferencia" ? "" : p.tipo === "entrada" ? "+ " : "− "}{formatarCentavos(p.valor)}
+                          </span>
+                        </button>
+                        <button className="botao-icone" disabled={confirmando} title="Confirmar" aria-label={`Confirmar ${nome} de ${diaMes(p.data)}`}
+                          onClick={() => void confirmarDireto(p)}><Check size={18} /></button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </section>
             )}
 
@@ -400,10 +508,15 @@ export function App() {
       </div>
 
       {form && (
-        <FormLancamento key={form.editando?.id ?? "novo"} categorias={categorias} contas={contas} cartoes={cartoes} editando={form.editando}
+        <FormLancamento categorias={categorias} contas={contas} cartoes={cartoes} modo={form} acoes={acoesDoForm()}
           ultimaConta={ultimaConta.ler()}
           dataInicial={mes === hoje.slice(0, 7) ? hoje : `${mes}-01`}
           aoSalvar={salvar} aoExcluir={excluir} aoFechar={() => setForm(null)} />
+      )}
+
+      {recorrentesAbertos && (
+        <JanelaRecorrentes categorias={porId} aoFechar={() => setRecorrentesAbertos(false)}
+          aoAbrir={(r) => { setRecorrentesAbertos(false); setForm({ tipo: "recorrente", recorrencia: r }); }} />
       )}
 
       {dadosAbertos && (
@@ -422,7 +535,7 @@ export function App() {
           aoMudarMes={(m) => setFatura({ ...fatura, mes: m })}
           aoPagar={(d) => concluirConta(api.pagarFatura(cartaoAberto.id, fatura.mes, d), "Pagamento registrado")}
           aoExcluirPagamento={(id) => excluirPorId(id, "Pagamento excluído")}
-          aoAbrirCompra={(l) => { setFatura(null); setForm({ editando: l }); }}
+          aoAbrirCompra={(l) => { setFatura(null); setForm({ tipo: "editar", lancamento: l }); }}
           aoEditarCartao={() => { setFatura(null); setFormCartao({ editando: cartaoAberto }); }}
           aoFechar={() => setFatura(null)} />
       )}
