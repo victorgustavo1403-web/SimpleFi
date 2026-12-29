@@ -10,7 +10,8 @@ export default defineConfig({
   retries: 0,
   // No GitHub, a falha aparece como anotação, sem precisar abrir o registro
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
-  use: { baseURL: `http://localhost:${PORTA}`, locale: "pt-BR", channel, trace: "retain-on-failure" },
+  // Sem animações: o contraste medido no meio de uma troca de cor daria falha falsa
+  use: { contextOptions: { reducedMotion: "reduce" }, baseURL: `http://localhost:${PORTA}`, locale: "pt-BR", channel, trace: "retain-on-failure" },
   projects: [
     { name: "computador", use: { ...devices["Desktop Chrome"], channel } },
     { name: "celular", use: { ...devices["Pixel 7"], channel } },
