@@ -8,6 +8,8 @@ export default defineConfig({
   testDir: "tests/e2e",
   workers: 1, // os testes dividem o mesmo banco temporário
   retries: 0,
+  // No GitHub, a falha aparece como anotação, sem precisar abrir o registro
+  reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: { baseURL: `http://localhost:${PORTA}`, locale: "pt-BR", channel, trace: "retain-on-failure" },
   projects: [
     { name: "computador", use: { ...devices["Desktop Chrome"], channel } },
