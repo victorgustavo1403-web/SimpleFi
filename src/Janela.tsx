@@ -16,7 +16,7 @@ export function useAcao() {
       setOcupado(false);
     }
   }
-  return { erro, setErro, ocupado, executar };
+  return { erro, setErro, ocupado, setOcupado, executar };
 }
 
 interface Props { titulo: string; aoEnviar: (e: FormEvent) => void; aoFechar: () => void; children: ReactNode }

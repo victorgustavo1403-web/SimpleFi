@@ -89,6 +89,14 @@ export interface Cartao extends DadosCartao {
   faturas: Fatura[];
 }
 
+export interface Backup {
+  arquivo: string;
+  data: string;
+  /** "HH:MM" */
+  hora: string;
+  tipo: "diario" | "manual" | "restauracao";
+}
+
 export interface Mes {
   mes: string;
   entradas: number;

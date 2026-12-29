@@ -3,18 +3,18 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import express from "express";
 import type { ErrorRequestHandler, Request, Response } from "express";
+import type { Backups } from "./backup.ts";
 import type { Banco } from "./banco.ts";
+import { montarCsv } from "./csv.ts";
+import { ErroDeUso } from "./erros.ts";
 import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento, esquemaParcelas } from "../shared/tipos.ts";
 import type {
   Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
 } from "../shared/tipos.ts";
 import { datasDaFatura, faturaDaCompra, restante } from "../shared/cartao.ts";
 import { dataDaParcela, dividirParcelas } from "../shared/parcelas.ts";
-import { dataLocal, mesValido, somarMeses } from "../shared/datas.ts";
-
-class ErroDeUso extends Error {
-  constructor(public status: number, mensagem: string) { super(mensagem); }
-}
+import { centavosParaCampo } from "../shared/dinheiro.ts";
+import { dataLocal, dataValida, mesValido, somarMeses } from "../shared/datas.ts";
 
 const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data, fatura, compra_id AS compraId, parcela, parcelas";
 
@@ -25,17 +25,21 @@ type LinhaConta = Conta & { tipo: "conta" | "cartao"; limite: number; fechamento
 const vinculos = (d: DadosLancamento) =>
   d.tipo === "transferencia" ? [null, d.contaId, d.contaDestinoId] : [d.categoriaId, d.contaId, null];
 
-interface Opcoes { pastaTela?: string; hoje?: () => string }
+interface Opcoes { pastaTela?: string; hoje?: () => string; backups?: Backups }
 
-export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}) {
+const hostPermitido = (host: string) => host === "localhost" || host === "127.0.0.1" || host.endsWith(".ts.net");
+
+export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Opcoes = {}) {
   const app = express();
   app.disable("x-powered-by");
 
   // Só atende pelo próprio computador ou pela rede privada do Tailscale.
   // Impede que um site malicioso aponte o domínio dele para este servidor.
   app.use((req, res, next) => {
-    const host = req.hostname ?? "";
-    if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".ts.net")) return next();
+    // Origin vem do navegador: recusa também um comando enviado por outro site aberto nele.
+    const origem = req.get("Origin");
+    const deFora = origem !== undefined && !(URL.canParse(origem) && hostPermitido(new URL(origem).hostname));
+    if (hostPermitido(req.hostname ?? "") && !deFora) return next();
     res.status(403).json({ erro: "Endereço não permitido" });
   });
   app.use(express.json({ limit: "50kb" }));
@@ -357,6 +361,39 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     if (!r.changes) throw new ErroDeUso(404, "Lançamento não encontrado");
     res.json(buscar(req.params.id));
   });
+
+  app.get("/api/lancamentos.csv", (req, res) => {
+    const de = String(req.query.de ?? ""), ate = String(req.query.ate ?? "");
+    if (!dataValida(de) || !dataValida(ate) || de > ate) throw new ErroDeUso(400, "Período inválido");
+    const itens = db.prepare(`
+      SELECT l.data, l.tipo, l.descricao, g.nome AS categoria, c.nome AS conta, d.nome AS destino, l.valor, l.parcela, l.parcelas,
+             l.fatura, COALESCE(d.fechamento, c.fechamento) AS fechamento, COALESCE(d.vencimento, c.vencimento) AS vencimento
+      FROM lancamentos l JOIN contas c ON c.id = l.conta_id
+      LEFT JOIN contas d ON d.id = l.conta_destino_id LEFT JOIN categorias g ON g.id = l.categoria_id
+      WHERE l.excluido_em IS NULL AND l.data BETWEEN ? AND ? ORDER BY l.data, l.criado_em, l.rowid`).all(de, ate) as {
+        data: string; tipo: string; descricao: string; categoria: string | null; conta: string; destino: string | null; valor: number;
+        parcela: number | null; parcelas: number | null; fatura: string | null; fechamento: number; vencimento: number;
+      }[];
+    const br = (data: string) => data.split("-").reverse().join("/");
+    const tipos: Record<string, string> = { entrada: "Entrada", saida: "Saída", transferencia: "Transferência" };
+    const csv = montarCsv([
+      ["Data", "Tipo", "Descrição", "Categoria", "Conta", "Conta de destino", "Valor", "Parcela", "Vencimento da fatura"],
+      ...itens.map((l) => [
+        br(l.data), l.fatura && l.destino ? "Pagamento de fatura" : tipos[l.tipo]!, l.descricao, l.categoria ?? "", l.conta, l.destino ?? "",
+        centavosParaCampo(l.valor), l.parcela ? `${l.parcela} de ${l.parcelas}` : "", l.fatura ? br(datasDaFatura(l.fatura, l).vence) : "",
+      ]),
+    ]);
+    res.attachment(`simplefi-${de}-a-${ate}.csv`).type("text/csv; charset=utf-8").send(csv);
+  });
+
+  if (backups) {
+    app.get("/api/backups", (_req, res) => { res.json(backups.listar()); });
+    app.post("/api/backups", (_req, res) => { res.status(201).json(backups.fazer("manual")); });
+    app.post("/api/backups/:arquivo/restaurar", (req: Request<{ arquivo: string }>, res) => {
+      backups.restaurar(req.params.arquivo);
+      res.status(204).end();
+    });
+  }
 
   app.use("/api", (_req, res) => { res.status(404).json({ erro: "Rota não encontrada" }); });
 

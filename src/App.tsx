@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Moon, Plus, Scale, Search, Sun, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Database, Moon, Plus, Scale, Search, Sun, Wallet } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { api } from "./api.ts";
 import { FormCartao } from "./FormCartao.tsx";
 import { FormConta } from "./FormConta.tsx";
 import { FormLancamento } from "./FormLancamento.tsx";
+import { JanelaDados } from "./JanelaDados.tsx";
 import { JanelaFatura } from "./JanelaFatura.tsx";
 import { restante } from "../shared/cartao.ts";
 import { dataLocal, diaMes, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
@@ -62,6 +63,7 @@ export function App() {
   const [formConta, setFormConta] = useState<{ editando: Conta | null } | null>(null);
   const [formCartao, setFormCartao] = useState<{ editando: Cartao | null } | null>(null);
   const [fatura, setFatura] = useState<{ cartaoId: string; mes: string } | null>(null);
+  const [dadosAbertos, setDadosAbertos] = useState(false);
   const [aviso, setAviso] = useState<{ texto: string; desfazer?: string } | null>(null);
   const [erro, setErro] = useState("");
   const [busca, setBusca] = useState("");
@@ -216,9 +218,14 @@ export function App() {
     <>
       <header className="topo">
         <span className="marca">SimpleFi.</span>
+        <span className="topo-botoes">
+        <button className="botao-icone" onClick={() => setDadosAbertos(true)} aria-label="Backup e exportação" title="Backup e exportação">
+          <Database size={18} />
+        </button>
         <button className="botao-icone" onClick={trocarTema} aria-label={tema === "escuro" ? "Usar tema claro" : "Usar tema escuro"}>
           {tema === "escuro" ? <Sun size={18} /> : <Moon size={18} />}
         </button>
+        </span>
       </header>
 
       <main>
@@ -397,6 +404,17 @@ export function App() {
           ultimaConta={ultimaConta.ler()}
           dataInicial={mes === hoje.slice(0, 7) ? hoje : `${mes}-01`}
           aoSalvar={salvar} aoExcluir={excluir} aoFechar={() => setForm(null)} />
+      )}
+
+      {dadosAbertos && (
+        <JanelaDados mes={mes} aoFechar={() => setDadosAbertos(false)}
+          aoRestaurar={async (arquivo) => {
+            await api.restaurarBackup(arquivo);
+            setDadosAbertos(false);
+            setAviso({ texto: "Dados restaurados" });
+            setFiltroCategoria("");
+            await Promise.all([iniciar(), carregar(mes)]);
+          }} />
       )}
 
       {fatura && cartaoAberto && (

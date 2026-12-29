@@ -18,7 +18,13 @@ Para programar, use `npm run dev` e abra http://localhost:5173.
 
 ## Seus dados
 
-Ficam em `dados/simplefi.db`. Para fazer uma cópia de segurança, feche o app e copie a pasta `dados`.
+Ficam em `dados/simplefi.db`.
+
+- **Backup automático:** uma cópia por dia, em `dados/backups`, com o app aberto. Ficam as 30 mais recentes.
+- **Restaurar:** botão "Backup e exportação", no topo da tela. O estado atual é salvo antes, então dá para voltar atrás.
+- **Exportar:** no mesmo lugar, um CSV do período escolhido, que abre no Excel em português.
+
+Essas cópias ficam no mesmo disco. Para se proteger de um defeito nele, feche o app e copie a pasta `dados` para outro lugar de vez em quando.
 
 O repositório ignora a pasta `dados`, bancos `.db`, `.csv` e `.ofx`. Não coloque valores reais em issues nem em testes.
 

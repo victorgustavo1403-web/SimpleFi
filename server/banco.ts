@@ -87,18 +87,24 @@ const MIGRACOES: ((db: Banco) => void)[] = [
 export function abrirBanco(caminho: string, versao = MIGRACOES.length): Banco {
   if (caminho !== ":memory:") mkdirSync(dirname(caminho), { recursive: true });
   const db = new Database(caminho);
+  try {
+    preparar(db, versao);
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  return db;
+}
+
+function preparar(db: Banco, versao: number) {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   const atual = db.pragma("user_version", { simple: true }) as number;
-  if (atual > MIGRACOES.length) {
-    db.close();
-    throw new Error("Este banco foi criado por uma versão mais nova do SimpleFi. Atualize o app.");
-  }
+  if (atual > MIGRACOES.length) throw new Error("Este banco foi criado por uma versão mais nova do SimpleFi. Atualize o app.");
   MIGRACOES.slice(atual, versao).forEach((migrar, i) => {
     db.transaction(() => {
       migrar(db);
       db.pragma(`user_version = ${atual + i + 1}`);
     })();
   });
-  return db;
 }

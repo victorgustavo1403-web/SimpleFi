@@ -1,5 +1,5 @@
 import type {
-  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, Escopo, FaturaDetalhada, Lancamento, Mes,
+  Backup, Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, Escopo, FaturaDetalhada, Lancamento, Mes,
 } from "../shared/tipos.ts";
 
 async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promise<T> {
@@ -31,6 +31,9 @@ export const api = {
   editarCartao: (id: string, d: DadosCartao) => pedir<Cartao>(`/cartoes/${id}`, "PUT", d),
   fatura: (id: string, mes: string) => pedir<FaturaDetalhada>(`/cartoes/${id}/faturas/${mes}`),
   pagarFatura: (id: string, mes: string, d: DadosPagamento) => pedir<Lancamento>(`/cartoes/${id}/faturas/${mes}/pagamentos`, "POST", d),
+  backups: () => pedir<Backup[]>("/backups"),
+  fazerBackup: () => pedir<Backup>("/backups", "POST"),
+  restaurarBackup: (arquivo: string) => pedir<void>(`/backups/${arquivo}/restaurar`, "POST"),
   mes: (mes: string) => pedir<Mes>(`/meses/${mes}`),
   /** Com mais de uma parcela, `valor` é o total da compra */
   criar: (d: DadosLancamento, parcelas = 1) => pedir<Lancamento>("/lancamentos", "POST", { ...d, parcelas }),
