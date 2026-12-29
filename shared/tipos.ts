@@ -2,21 +2,46 @@ import { z } from "zod";
 import { dataValida } from "./datas.ts";
 
 // As mesmas regras valem no formulário e no servidor.
-export const esquemaLancamento = z.object({
-  tipo: z.enum(["entrada", "saida"], "Escolha entrada ou saída"),
+const comum = {
   valor: z.int("Informe um valor válido").positive("O valor precisa ser maior que zero").max(99_999_999_999, "Valor alto demais"),
   descricao: z.string().trim().max(120, "Use até 120 caracteres").default(""),
-  categoriaId: z.string("Escolha uma categoria").min(1, "Escolha uma categoria"),
   contaId: z.string("Escolha uma conta").min(1, "Escolha uma conta"),
   data: z.string().refine(dataValida, "Data inválida"),
+};
+
+const esquemaMovimento = z.object({
+  tipo: z.enum(["entrada", "saida"]),
+  categoriaId: z.string("Escolha uma categoria").min(1, "Escolha uma categoria"),
+  ...comum,
+});
+
+const esquemaTransferencia = z.object({
+  tipo: z.literal("transferencia"),
+  contaDestinoId: z.string("Escolha a conta de destino").min(1, "Escolha a conta de destino"),
+  ...comum,
+}).refine((t) => t.contaId !== t.contaDestinoId, "Escolha duas contas diferentes");
+
+export const esquemaLancamento = z.discriminatedUnion("tipo", [esquemaMovimento, esquemaTransferencia],
+  "Escolha entrada, saída ou transferência");
+
+export const esquemaConta = z.object({
+  nome: z.string("Dê um nome para a conta").trim().min(1, "Dê um nome para a conta").max(40, "Use até 40 caracteres"),
+  /** Pode ser negativo, como em uma conta no cheque especial. */
+  saldoInicial: z.int("Informe um saldo válido").min(-99_999_999_999, "Valor alto demais").max(99_999_999_999, "Valor alto demais"),
 });
 
 export type DadosLancamento = z.infer<typeof esquemaLancamento>;
 export type Lancamento = DadosLancamento & { id: string };
 export type Tipo = DadosLancamento["tipo"];
+export type DadosConta = z.infer<typeof esquemaConta>;
 
-export interface Categoria { id: string; nome: string; tipo: Tipo; cor: string }
-export interface Conta { id: string; nome: string }
+export interface Categoria { id: string; nome: string; tipo: Exclude<Tipo, "transferencia">; cor: string }
+export interface Conta extends DadosConta {
+  id: string;
+  /** Saldo até hoje, já com o saldo inicial. */
+  saldo: number;
+  arquivada: boolean;
+}
 
 export interface Mes {
   mes: string;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { centavosParaCampo, formatarCentavos, lerValor } from "../../shared/dinheiro.ts";
+import { centavosParaCampo, formatarCentavos, lerSaldo, lerValor } from "../../shared/dinheiro.ts";
 
 describe("lerValor", () => {
   it.each([
@@ -16,4 +16,12 @@ describe("lerValor", () => {
 
 it("formata em reais", () => {
   expect(formatarCentavos(123456).replace(/\s/g, " ")).toBe("R$ 1.234,56");
+});
+
+it.each([["", 0], ["-20,50", -2050], ["− 5", -500], ["1.000", 100000], ["-0", 0], ["--5", null], ["abc", null]])(
+  "lê o saldo %j", (texto, centavos) => expect(lerSaldo(texto)).toBe(centavos));
+
+it("mostra saldo negativo no campo", () => {
+  expect(centavosParaCampo(-2050)).toBe("-20,50");
+  expect(centavosParaCampo(-5)).toBe("-0,05");
 });

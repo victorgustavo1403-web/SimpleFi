@@ -4,15 +4,19 @@ import { join } from "node:path";
 import express from "express";
 import type { ErrorRequestHandler, Request, Response } from "express";
 import type { Banco } from "./banco.ts";
-import { esquemaLancamento } from "../shared/tipos.ts";
-import type { Categoria, Conta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
+import { esquemaConta, esquemaLancamento } from "../shared/tipos.ts";
+import type { Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
 import { dataLocal, mesValido, somarMeses } from "../shared/datas.ts";
 
 class ErroDeUso extends Error {
   constructor(public status: number, mensagem: string) { super(mensagem); }
 }
 
-const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, data";
+const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data";
+
+/** categoria, conta e conta de destino, na ordem das colunas */
+const vinculos = (d: DadosLancamento) =>
+  d.tipo === "transferencia" ? [null, d.contaId, d.contaDestinoId] : [d.categoriaId, d.contaId, null];
 
 interface Opcoes { pastaTela?: string; hoje?: () => string }
 
@@ -33,16 +37,54 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
   const buscar = (id: string) =>
     db.prepare(`SELECT ${CAMPOS} FROM lancamentos WHERE id = ? AND excluido_em IS NULL`).get(id) as Lancamento | undefined;
 
-  function validar(corpo: unknown): DadosLancamento {
+  /** `antes` é o lançamento em edição: ele pode continuar em uma conta que já foi arquivada. */
+  function validar(corpo: unknown, antes?: Lancamento): DadosLancamento {
     const r = esquemaLancamento.safeParse(corpo ?? {});
     if (!r.success) throw new ErroDeUso(400, r.error.issues[0]?.message ?? "Dados inválidos");
+    const d = r.data;
+    const contas = d.tipo === "transferencia" ? [d.contaId, d.contaDestinoId] : [d.contaId];
+    const jaUsadas = antes ? [antes.contaId, antes.tipo === "transferencia" ? antes.contaDestinoId : ""] : [];
+    for (const id of contas) {
+      const conta = buscarConta(id);
+      if (!conta) throw new ErroDeUso(400, "Conta não encontrada");
+      if (conta.arquivada && !jaUsadas.includes(id)) throw new ErroDeUso(400, `A conta ${conta.nome} está arquivada`);
+    }
+    if (d.tipo === "transferencia") return d;
     const categoria = db.prepare("SELECT tipo FROM categorias WHERE id = ? AND excluido_em IS NULL")
-      .get(r.data.categoriaId) as { tipo: string } | undefined;
+      .get(d.categoriaId) as { tipo: string } | undefined;
     if (!categoria) throw new ErroDeUso(400, "Categoria não encontrada");
-    if (categoria.tipo !== r.data.tipo) throw new ErroDeUso(400, "A categoria não combina com o tipo do lançamento");
-    if (!db.prepare("SELECT 1 FROM contas WHERE id = ? AND excluido_em IS NULL").get(r.data.contaId))
-      throw new ErroDeUso(400, "Conta não encontrada");
+    if (categoria.tipo !== d.tipo) throw new ErroDeUso(400, "A categoria não combina com o tipo do lançamento");
+    return d;
+  }
+
+  /** Contas com o saldo até a data informada. */
+  function listarContas(ate: string): Conta[] {
+    const linhas = db.prepare(`
+      SELECT c.id, c.nome, c.saldo_inicial AS saldoInicial, c.arquivado_em IS NOT NULL AS arquivada,
+             c.saldo_inicial + COALESCE((
+               SELECT SUM(CASE WHEN l.tipo = 'entrada' OR l.conta_destino_id = c.id THEN l.valor ELSE -l.valor END)
+               FROM lancamentos l
+               WHERE l.excluido_em IS NULL AND l.data <= ? AND (l.conta_id = c.id OR l.conta_destino_id = c.id)
+             ), 0) AS saldo
+      FROM contas c WHERE c.excluido_em IS NULL ORDER BY c.criado_em, c.rowid`)
+      .all(ate) as (Omit<Conta, "arquivada"> & { arquivada: number })[];
+    return linhas.map((c) => ({ ...c, arquivada: c.arquivada === 1 }));
+  }
+  const buscarConta = (id: string) => listarContas(hoje()).find((c) => c.id === id);
+
+  function validarConta(corpo: unknown, id?: string): DadosConta {
+    const r = esquemaConta.safeParse(corpo ?? {});
+    if (!r.success) throw new ErroDeUso(400, r.error.issues[0]?.message ?? "Dados inválidos");
+    const nome = r.data.nome.toLocaleLowerCase("pt-BR");
+    const igual = listarContas(hoje()).find((c) => c.id !== id && c.nome.toLocaleLowerCase("pt-BR") === nome);
+    if (igual) throw new ErroDeUso(400, igual.arquivada ? "Já existe uma conta arquivada com esse nome" : "Já existe uma conta com esse nome");
     return r.data;
+  }
+
+  function contaOu404(id: string): Conta {
+    const conta = buscarConta(id);
+    if (!conta) throw new ErroDeUso(404, "Conta não encontrada");
+    return conta;
   }
 
   const totais = (mes: string) =>
@@ -59,7 +101,42 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
   });
 
   app.get("/api/contas", (_req, res) => {
-    res.json(db.prepare("SELECT id, nome FROM contas WHERE excluido_em IS NULL ORDER BY criado_em").all() as Conta[]);
+    res.json(listarContas(hoje()));
+  });
+
+  app.post("/api/contas", (req, res) => {
+    const d = validarConta(req.body);
+    const id = randomUUID();
+    const agora = new Date().toISOString();
+    db.prepare("INSERT INTO contas (id, nome, saldo_inicial, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?)")
+      .run(id, d.nome, d.saldoInicial, agora, agora);
+    res.status(201).json(buscarConta(id));
+  });
+
+  app.put("/api/contas/:id", (req: Request<{ id: string }>, res) => {
+    const { id } = contaOu404(req.params.id);
+    const d = validarConta(req.body, id);
+    db.prepare("UPDATE contas SET nome = ?, saldo_inicial = ?, atualizado_em = ? WHERE id = ?")
+      .run(d.nome, d.saldoInicial, new Date().toISOString(), id);
+    res.json(buscarConta(id));
+  });
+
+  app.post("/api/contas/:id/arquivar", (req: Request<{ id: string }>, res) => {
+    const { id } = contaOu404(req.params.id);
+    // Com lançamentos futuros incluídos: arquivar não pode esconder dinheiro.
+    const contas = listarContas("9999-12-31");
+    if (!contas.some((c) => c.id !== id && !c.arquivada)) throw new ErroDeUso(400, "Mantenha pelo menos uma conta ativa");
+    if (contas.find((c) => c.id === id)!.saldo !== 0)
+      throw new ErroDeUso(400, "Zere o saldo antes de arquivar, contando os lançamentos futuros. Você pode transferir para outra conta.");
+    const agora = new Date().toISOString();
+    db.prepare("UPDATE contas SET arquivado_em = ?, atualizado_em = ? WHERE id = ?").run(agora, agora, id);
+    res.json(buscarConta(id));
+  });
+
+  app.post("/api/contas/:id/reativar", (req: Request<{ id: string }>, res) => {
+    const { id } = contaOu404(req.params.id);
+    db.prepare("UPDATE contas SET arquivado_em = NULL, atualizado_em = ? WHERE id = ?").run(new Date().toISOString(), id);
+    res.json(buscarConta(id));
   });
 
   app.get("/api/meses/:mes", (req: Request<{ mes: string }>, res) => {
@@ -72,7 +149,7 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
       .get(hoje()) as { saldo: number };
     const lancamentos = db.prepare(`
       SELECT ${CAMPOS} FROM lancamentos
-      WHERE excluido_em IS NULL AND tipo <> 'transferencia' AND data >= ? AND data < ?
+      WHERE excluido_em IS NULL AND data >= ? AND data < ?
       ORDER BY data DESC, criado_em DESC, rowid DESC`)
       .all(`${mes}-01`, `${somarMeses(mes, 1)}-01`) as Lancamento[];
     res.json({ mes, ...totais(mes), anterior: totais(somarMeses(mes, -1)), saldo, lancamentos } satisfies Mes);
@@ -82,19 +159,20 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     const d = validar(req.body);
     const id = randomUUID();
     const agora = new Date().toISOString();
-    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, data, criado_em, atualizado_em)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, d.tipo, d.valor, d.descricao, d.categoriaId, d.contaId, d.data, agora, agora);
+    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, criado_em, atualizado_em)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, agora, agora);
     res.status(201).json(buscar(id));
   });
 
   app.put("/api/lancamentos/:id", (req: Request<{ id: string }>, res) => {
     const { id } = req.params;
-    if (!buscar(id)) throw new ErroDeUso(404, "Lançamento não encontrado");
-    const d = validar(req.body);
-    db.prepare(`UPDATE lancamentos SET tipo = ?, valor = ?, descricao = ?, categoria_id = ?, conta_id = ?, data = ?, atualizado_em = ?
+    const antes = buscar(id);
+    if (!antes) throw new ErroDeUso(404, "Lançamento não encontrado");
+    const d = validar(req.body, antes);
+    db.prepare(`UPDATE lancamentos SET tipo = ?, valor = ?, descricao = ?, categoria_id = ?, conta_id = ?, conta_destino_id = ?, data = ?, atualizado_em = ?
                 WHERE id = ?`)
-      .run(d.tipo, d.valor, d.descricao, d.categoriaId, d.contaId, d.data, new Date().toISOString(), id);
+      .run(d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, new Date().toISOString(), id);
     res.json(buscar(id));
   });
 

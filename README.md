@@ -47,4 +47,6 @@ tests/    unit, api e e2e
 - Excluir só marca o lançamento. Isso permite desfazer e prepara a sincronização futura.
 - O banco muda por versões em `server/banco.ts`. Versão publicada não se edita: acrescenta-se outra.
 - O servidor só atende pelo próprio computador. O celular vai chegar pelo Tailscale.
+- Transferência é um único registro. Muda o saldo das duas contas e não conta como entrada nem saída.
+- Conta não se apaga, arquiva-se, e só com saldo zero. O histórico continua nos meses antigos.
 - Lançamento com data futura só entra no saldo quando a data chega.

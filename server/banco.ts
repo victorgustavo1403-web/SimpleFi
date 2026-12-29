@@ -60,6 +60,8 @@ const MIGRACOES: ((db: Banco) => void)[] = [
     ];
     iniciais.forEach(([nome, tipo, cor], i) => inserir.run(randomUUID(), nome, tipo, cor, i, agora, agora));
   },
+  // Conta arquivada sai dos formulários, mas o histórico e o saldo dela continuam valendo.
+  (db) => { db.exec("ALTER TABLE contas ADD COLUMN arquivado_em TEXT"); },
 ];
 
 export function abrirBanco(caminho: string): Banco {

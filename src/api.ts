@@ -1,4 +1,4 @@
-import type { Categoria, Conta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
+import type { Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
 
 async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promise<T> {
   let r: Response;
@@ -20,6 +20,10 @@ async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promi
 export const api = {
   categorias: () => pedir<Categoria[]>("/categorias"),
   contas: () => pedir<Conta[]>("/contas"),
+  criarConta: (d: DadosConta) => pedir<Conta>("/contas", "POST", d),
+  editarConta: (id: string, d: DadosConta) => pedir<Conta>(`/contas/${id}`, "PUT", d),
+  arquivarConta: (id: string) => pedir<Conta>(`/contas/${id}/arquivar`, "POST"),
+  reativarConta: (id: string) => pedir<Conta>(`/contas/${id}/reativar`, "POST"),
   mes: (mes: string) => pedir<Mes>(`/meses/${mes}`),
   criar: (d: DadosLancamento) => pedir<Lancamento>("/lancamentos", "POST", d),
   editar: (id: string, d: DadosLancamento) => pedir<Lancamento>(`/lancamentos/${id}`, "PUT", d),

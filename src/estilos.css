@@ -99,6 +99,14 @@ h1 { font-size: clamp(24pt, 4vw, 34pt); font-weight: 800; letter-spacing: -0.045
 .indicador strong { font-size: clamp(15pt, 1.9vw, 20pt); font-weight: 800; letter-spacing: -0.045em; line-height: 1.1; overflow-wrap: anywhere; }
 .indicador small { font-size: 9pt; color: var(--suave); }
 .colunas { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.contas { margin-bottom: 16px; }
+.contas-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 10px; }
+.conta { display: flex; flex-direction: column; gap: 4px; width: 100%; height: 100%; min-height: 60px; padding: 12px 16px; border: 1.5px solid var(--borda); border-radius: 18px; background: none; text-align: left; transition: background 0.2s; }
+.conta span { font-size: 9.5pt; font-weight: 600; color: var(--suave); overflow-wrap: anywhere; }
+.conta b { font-size: 12pt; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.arquivadas { margin-top: 14px; }
+.arquivadas summary { padding: 6px 4px; font-size: 9.5pt; font-weight: 700; color: var(--suave); cursor: pointer; }
+.arquivadas ul { margin-top: 8px; }
 .vazio { padding: 32px 0; text-align: center; color: var(--suave); }
 
 .busca { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px; border-radius: 999px; background: var(--neutro); }
@@ -145,6 +153,8 @@ h1 { font-size: clamp(24pt, 4vw, 34pt); font-weight: 800; letter-spacing: -0.045
 .opcao:has(:checked) { background: var(--forte); color: var(--sobre-forte); }
 .opcao:has(:focus-visible) { outline: 3px solid var(--texto); outline-offset: 2px; }
 .form-linha { display: grid; grid-template-columns: 1fr 170px; gap: 12px; }
+.form-metades { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.form-nota { font-size: 9.5pt; color: var(--suave); }
 .form-acoes { display: flex; gap: 10px; align-items: center; }
 .form-acoes .botao { flex: 1; }
 .erro { padding: 12px 16px; margin-bottom: 14px; border-radius: 16px; background: var(--perigo-fundo); color: var(--perigo); font-weight: 600; font-size: 10pt; }
@@ -155,7 +165,7 @@ h1 { font-size: clamp(24pt, 4vw, 34pt); font-weight: 800; letter-spacing: -0.045
   .botao:hover:not(:disabled) { background: var(--cartao); color: var(--forte); box-shadow: inset 0 0 0 2px var(--forte); }
   .botao.contorno:hover:not(:disabled) { background: var(--forte); color: var(--sobre-forte); }
   .botao-icone:hover:not(:disabled) { background: var(--forte); color: var(--sobre-forte); transform: scale(1.06); }
-  .meses button:hover:not(:disabled), .lancamento:hover, .gastos button:hover { background: var(--neutro); }
+  .meses button:hover:not(:disabled), .lancamento:hover, .conta:hover, .gastos button:hover { background: var(--neutro); }
 }
 
 /* ---------- aviso ---------- */
@@ -175,6 +185,9 @@ h1 { font-size: clamp(24pt, 4vw, 34pt); font-weight: 800; letter-spacing: -0.045
   .indicador { padding: 14px; border-radius: 22px; }
   .cartao { border-radius: 24px; }
   .colunas > .cartao { padding: 16px 12px; }
+  .contas-lista { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .contas { padding: 16px; }
+  .segmentos button { padding: 0 9px; font-size: 9.5pt; }
   /* o botão principal fica ao alcance do polegar */
   .botao-novo { position: fixed; z-index: 10; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); width: 60px; min-height: 60px; padding: 0; }
   .botao-novo span { display: none; }

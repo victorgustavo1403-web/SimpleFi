@@ -9,7 +9,8 @@ export function formatarCentavos(centavos: number): string {
 
 /** Centavos -> texto do campo de valor ("1234,56"). */
 export function centavosParaCampo(centavos: number): string {
-  return `${Math.floor(centavos / 100)},${String(centavos % 100).padStart(2, "0")}`;
+  const c = Math.abs(centavos);
+  return `${centavos < 0 ? "-" : ""}${Math.floor(c / 100)},${String(c % 100).padStart(2, "0")}`;
 }
 
 /**
@@ -24,4 +25,13 @@ export function lerValor(texto: string): number | null {
   const partes = /^(\d{1,9})(?:\.(\d{1,2}))?$/.exec(t);
   if (!partes) return null;
   return Number(partes[1]) * 100 + Number((partes[2] ?? "").padEnd(2, "0"));
+}
+
+/** Como lerValor, mas aceita sinal de menos. Campo vazio vale zero. */
+export function lerSaldo(texto: string): number | null {
+  const t = texto.trim();
+  if (t === "") return 0;
+  const negativo = /^[-−]/.test(t);
+  const valor = lerValor(negativo ? t.slice(1) : t);
+  return valor && negativo ? -valor : valor;
 }

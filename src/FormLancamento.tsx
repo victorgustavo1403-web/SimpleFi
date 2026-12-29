@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { FormEvent } from "react";
-import { Trash2, X } from "lucide-react";
+import { Trash2 } from "lucide-react";
+import { Janela, useAcao } from "./Janela.tsx";
 import { centavosParaCampo, lerValor } from "../shared/dinheiro.ts";
 import { esquemaLancamento } from "../shared/tipos.ts";
 import type { Categoria, Conta, DadosLancamento, Lancamento, Tipo } from "../shared/tipos.ts";
@@ -8,6 +9,8 @@ import type { Categoria, Conta, DadosLancamento, Lancamento, Tipo } from "../sha
 interface Props {
   categorias: Categoria[];
   contas: Conta[];
+  /** Conta usada no último lançamento */
+  ultimaConta: string | null;
   dataInicial: string;
   editando: Lancamento | null;
   aoSalvar: (d: DadosLancamento) => Promise<void>;
@@ -15,62 +18,40 @@ interface Props {
   aoFechar: () => void;
 }
 
-export function FormLancamento({ categorias, contas, dataInicial, editando, aoSalvar, aoExcluir, aoFechar }: Props) {
-  const janela = useRef<HTMLDialogElement>(null);
+export function FormLancamento({ categorias, contas, ultimaConta, dataInicial, editando, aoSalvar, aoExcluir, aoFechar }: Props) {
+  // Contas arquivadas só aparecem se o lançamento em edição já estiver nelas
+  const usadas = [editando?.contaId, editando?.tipo === "transferencia" ? editando.contaDestinoId : undefined];
+  const opcoes = contas.filter((c) => !c.arquivada || usadas.includes(c.id));
+  const ativas = contas.filter((c) => !c.arquivada);
   const [tipo, setTipo] = useState<Tipo>(editando?.tipo ?? "saida");
   const [valor, setValor] = useState(editando ? centavosParaCampo(editando.valor) : "");
   const [descricao, setDescricao] = useState(editando?.descricao ?? "");
-  const [categoriaId, setCategoriaId] = useState(editando?.categoriaId ?? "");
-  const [contaId, setContaId] = useState(editando?.contaId ?? contas[0]?.id ?? "");
+  const [categoriaId, setCategoriaId] = useState(editando && editando.tipo !== "transferencia" ? editando.categoriaId : "");
+  const [contaId, setContaId] = useState(
+    editando?.contaId ?? ativas.find((c) => c.id === ultimaConta)?.id ?? ativas[0]?.id ?? "");
+  const [contaDestinoId, setContaDestinoId] = useState(editando?.tipo === "transferencia" ? editando.contaDestinoId : "");
   const [data, setData] = useState(editando?.data ?? dataInicial);
-  const [erro, setErro] = useState("");
-  const [ocupado, setOcupado] = useState(false);
-
-  useEffect(() => {
-    const d = janela.current!;
-    d.showModal();
-    return () => d.close();
-  }, []);
-
-  async function executar(acao: () => Promise<void>) {
-    setOcupado(true);
-    setErro("");
-    try {
-      await acao();
-    } catch (e) {
-      setErro((e as Error).message);
-      setOcupado(false);
-    }
-  }
+  const { erro, setErro, ocupado, executar } = useAcao();
+  const tipos: [Tipo, string][] = [["saida", "Saída"], ["entrada", "Entrada"]];
+  if (opcoes.length > 1) tipos.push(["transferencia", "Transferência"]);
 
   function enviar(e: FormEvent) {
     e.preventDefault();
     if (ocupado) return;
     const centavos = lerValor(valor);
     if (centavos === null) return setErro("Informe um valor, como 45,90");
-    const r = esquemaLancamento.safeParse({ tipo, valor: centavos, descricao, categoriaId, contaId, data });
+    const r = esquemaLancamento.safeParse({ tipo, valor: centavos, descricao, categoriaId, contaId, contaDestinoId, data });
     if (!r.success) return setErro(r.error.issues[0]?.message ?? "Confira os dados");
     void executar(() => aoSalvar(r.data));
   }
 
   return (
-    <dialog
-      ref={janela}
-      className="janela"
-      aria-labelledby="titulo-form"
-      onCancel={(e) => { e.preventDefault(); aoFechar(); }}
-      onMouseDown={(e) => { if (e.target === janela.current) aoFechar(); }}
-    >
-      <form className="form" onSubmit={enviar} noValidate>
-        <div className="bolinhas" aria-hidden="true"><i /><i /><i /></div>
-        <button type="button" className="botao-icone form-fechar" onClick={aoFechar} aria-label="Fechar"><X size={18} /></button>
-        <h2 id="titulo-form">{editando ? "Editar lançamento" : "Novo lançamento"}</h2>
-
+    <Janela titulo={editando ? "Editar lançamento" : "Novo lançamento"} aoEnviar={enviar} aoFechar={aoFechar}>
         <div className="segmentos" role="group" aria-label="Tipo">
-          {(["saida", "entrada"] as const).map((t) => (
+          {tipos.map(([t, rotulo]) => (
             <button key={t} type="button" aria-pressed={tipo === t}
               onClick={() => { if (t !== tipo) { setTipo(t); setCategoriaId(""); } }}>
-              {t === "saida" ? "Saída" : "Entrada"}
+              {rotulo}
             </button>
           ))}
         </div>
@@ -81,7 +62,7 @@ export function FormLancamento({ categorias, contas, dataInicial, editando, aoSa
             onChange={(e) => setValor(e.target.value)} />
         </label>
 
-        <fieldset className="campo">
+        {tipo !== "transferencia" && <fieldset className="campo">
           <legend>Categoria</legend>
           <div className="opcoes">
             {categorias.filter((c) => c.tipo === tipo).map((c) => (
@@ -92,7 +73,7 @@ export function FormLancamento({ categorias, contas, dataInicial, editando, aoSa
               </label>
             ))}
           </div>
-        </fieldset>
+        </fieldset>}
 
         <div className="form-linha">
           <label className="campo">
@@ -105,13 +86,24 @@ export function FormLancamento({ categorias, contas, dataInicial, editando, aoSa
           </label>
         </div>
 
-        {contas.length > 1 && (
-          <label className="campo">
-            <span>Conta</span>
-            <select value={contaId} onChange={(e) => setContaId(e.target.value)}>
-              {contas.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-            </select>
-          </label>
+        {opcoes.length > 1 && (
+          <div className={tipo === "transferencia" ? "form-metades" : undefined}>
+            <label className="campo">
+              <span>{tipo === "transferencia" ? "De" : "Conta"}</span>
+              <select value={contaId} onChange={(e) => setContaId(e.target.value)}>
+                {opcoes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+              </select>
+            </label>
+            {tipo === "transferencia" && (
+              <label className="campo">
+                <span>Para</span>
+                <select value={contaDestinoId} onChange={(e) => setContaDestinoId(e.target.value)}>
+                  <option value="">Escolha</option>
+                  {opcoes.map((c) => <option key={c.id} value={c.id} disabled={c.id === contaId}>{c.nome}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
         )}
 
         {erro && <p className="erro" role="alert">{erro}</p>}
@@ -124,7 +116,6 @@ export function FormLancamento({ categorias, contas, dataInicial, editando, aoSa
           <button type="button" className="botao contorno" onClick={aoFechar}>Cancelar</button>
           <button type="submit" className="botao" disabled={ocupado}>Salvar</button>
         </div>
-      </form>
-    </dialog>
+    </Janela>
   );
 }
