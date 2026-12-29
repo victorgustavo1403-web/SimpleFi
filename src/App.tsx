@@ -9,7 +9,7 @@ import { JanelaFatura } from "./JanelaFatura.tsx";
 import { restante } from "../shared/cartao.ts";
 import { dataLocal, diaMes, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
 import { formatarCentavos } from "../shared/dinheiro.ts";
-import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes, Tipo } from "../shared/tipos.ts";
+import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lancamento, Mes, Tipo } from "../shared/tipos.ts";
 
 const semAcento = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
@@ -116,25 +116,31 @@ export function App() {
     setFiltroCategoria("");
   }
 
-  async function salvar(d: DadosLancamento) {
-    if (form?.editando) await api.editar(form.editando.id, d);
+  async function salvar(d: DadosLancamento, parcelas: number, escopo: Escopo) {
+    if (form?.editando) await api.editar(form.editando.id, d, escopo);
     else {
-      await api.criar(d);
+      await api.criar(d, parcelas);
       if (d.tipo !== "transferencia") ultimaConta.guardar(d.contaId);
     }
     setForm(null);
-    setAviso({ texto: form?.editando ? "Lançamento atualizado" : "Lançamento salvo" });
+    const parcela = form?.editando?.compraId;
+    setAviso({
+      texto: parcela ? (escopo === "esta" ? "Parcela atualizada" : "Parcelas atualizadas")
+        : form?.editando ? "Lançamento atualizado"
+        : parcelas > 1 ? `Compra lançada em ${parcelas} parcelas` : "Lançamento salvo",
+    });
     const destino = d.data.slice(0, 7);
     if (destino === mes) await carregar(mes);
     else mudarMes(destino);
   }
 
-  async function excluir() {
-    await excluirPorId(form!.editando!.id, "Lançamento excluído");
+  async function excluir(escopo: Escopo) {
+    const l = form!.editando!;
+    await excluirPorId(l.id, !l.compraId ? "Lançamento excluído" : escopo === "esta" ? "Parcela excluída" : "Parcelas excluídas", escopo);
   }
 
-  async function excluirPorId(id: string, texto: string) {
-    await api.excluir(id);
+  async function excluirPorId(id: string, texto: string, escopo: Escopo = "esta") {
+    await api.excluir(id, escopo);
     setForm(null);
     setFatura(null);
     setAviso({ texto, desfazer: id });
@@ -332,7 +338,7 @@ export function App() {
                             <button className="lancamento" disabled={!pronto} onClick={() => abrirLancamento(l)}>
                               <i style={{ background: c?.cor ?? "var(--suave)" }} />
                               <span className="lancamento-texto">
-                                <b>{l.descricao || titulo}</b>
+                                <b>{l.descricao || titulo}{l.parcela && <em className="parcela">{l.parcela}/{l.parcelas}</em>}</b>
                                 {(l.descricao || mostrarConta) && (
                                   <small>
                                     {l.descricao && titulo}

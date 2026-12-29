@@ -120,7 +120,7 @@ export function JanelaFatura({
                   <li key={l.id}>
                     <button type="button" className="lancamento" onClick={() => aoAbrirCompra(l)}>
                       <i style={{ background: c?.cor }} />
-                      <span className="lancamento-texto"><b>{l.descricao || c?.nome}</b><small>{diaMes(l.data)}{l.descricao && ` · ${c?.nome}`}</small></span>
+                      <span className="lancamento-texto"><b>{l.descricao || c?.nome}{l.parcela && <em className="parcela">{l.parcela}/{l.parcelas}</em>}</b><small>{diaMes(l.data)}{l.descricao && ` · ${c?.nome}`}</small></span>
                       <span className="lancamento-valor">{formatarCentavos(l.valor)}</span>
                     </button>
                   </li>

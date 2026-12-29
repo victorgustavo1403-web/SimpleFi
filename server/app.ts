@@ -4,18 +4,19 @@ import { join } from "node:path";
 import express from "express";
 import type { ErrorRequestHandler, Request, Response } from "express";
 import type { Banco } from "./banco.ts";
-import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento } from "../shared/tipos.ts";
+import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento, esquemaParcelas } from "../shared/tipos.ts";
 import type {
   Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
 } from "../shared/tipos.ts";
 import { datasDaFatura, faturaDaCompra, restante } from "../shared/cartao.ts";
+import { dataDaParcela, dividirParcelas } from "../shared/parcelas.ts";
 import { dataLocal, mesValido, somarMeses } from "../shared/datas.ts";
 
 class ErroDeUso extends Error {
   constructor(public status: number, mensagem: string) { super(mensagem); }
 }
 
-const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data, fatura";
+const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data, fatura, compra_id AS compraId, parcela, parcelas";
 
 /** Conta ou cartão, como está no banco */
 type LinhaConta = Conta & { tipo: "conta" | "cartao"; limite: number; fechamento: number; vencimento: number };
@@ -63,6 +64,13 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     if (!categoria) throw new ErroDeUso(400, "Categoria não encontrada");
     if (categoria.tipo !== d.tipo) throw new ErroDeUso(400, "A categoria não combina com o tipo do lançamento");
     return d;
+  }
+
+  /** Quais linhas uma edição ou exclusão alcança: só o lançamento, ou a parcela e as próximas. */
+  function alcance(l: Lancamento, escopo: unknown) {
+    return l.compraId && escopo === "proximas"
+      ? { filtro: "compra_id = ? AND parcela >= ?", valores: [l.compraId, l.parcela] }
+      : { filtro: "id = ?", valores: [l.id] };
   }
 
   /** Fatura em que a compra entra, ou null se não for no cartão. */
@@ -205,10 +213,14 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
         .run(d.nome, d.limite, d.fechamento, d.vencimento, agora, antes.id);
       if (d.fechamento === antes.fechamento) return;
       // Mudou o fechamento: fatura já fechada fica como está; o que estava em aberto é redistribuído.
-      const abertos = db.prepare("SELECT id, data FROM lancamentos WHERE (conta_id = ? OR conta_destino_id = ?) AND fatura >= ?")
-        .all(antes.id, antes.id, faturaDaCompra(hoje(), antes.fechamento)) as { id: string; data: string }[];
+      // Parcelas partem da data da compra (a da primeira) para continuarem uma por mês.
+      const abertos = db.prepare(`
+        SELECT l.id, COALESCE(p.data, l.data) AS data, COALESCE(l.parcela, 1) AS parcela
+        FROM lancamentos l LEFT JOIN lancamentos p ON p.compra_id = l.compra_id AND p.parcela = 1
+        WHERE (l.conta_id = ? OR l.conta_destino_id = ?) AND l.fatura >= ?`)
+        .all(antes.id, antes.id, faturaDaCompra(hoje(), antes.fechamento)) as { id: string; data: string; parcela: number }[];
       const mover = db.prepare("UPDATE lancamentos SET fatura = ?, atualizado_em = ? WHERE id = ?");
-      for (const l of abertos) mover.run(faturaDaCompra(l.data, d.fechamento), agora, l.id);
+      for (const l of abertos) mover.run(somarMeses(faturaDaCompra(l.data, d.fechamento), l.parcela - 1), agora, l.id);
     })();
     res.json(buscarCartao(antes.id));
   });
@@ -283,12 +295,26 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
 
   app.post("/api/lancamentos", (req, res) => {
     const d = validar(req.body);
-    const id = randomUUID();
+    const p = esquemaParcelas.safeParse(req.body?.parcelas);
+    if (!p.success) throw new ErroDeUso(400, p.error.issues[0]?.message ?? "Número de parcelas inválido");
+    const parcelas = p.data;
+    const fatura = faturaDe(d);
+    if (parcelas > 1 && !fatura) throw new ErroDeUso(400, "Só dá para parcelar compras no cartão");
+    if (d.valor < parcelas) throw new ErroDeUso(400, "O valor é baixo demais para tantas parcelas");
+
+    const compraId = parcelas > 1 ? randomUUID() : null;
     const agora = new Date().toISOString();
-    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, fatura, criado_em, atualizado_em)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d), agora, agora);
-    res.status(201).json(buscar(id));
+    const inserir = db.prepare(`
+      INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, fatura,
+                               compra_id, parcela, parcelas, criado_em, atualizado_em)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    const ids = dividirParcelas(d.valor, parcelas).map(() => randomUUID());
+    db.transaction(() => {
+      dividirParcelas(d.valor, parcelas).forEach((valor, i) =>
+        inserir.run(ids[i], d.tipo, valor, d.descricao, ...vinculos(d), dataDaParcela(d.data, i), fatura && somarMeses(fatura, i),
+          compraId, compraId && i + 1, compraId && parcelas, agora, agora));
+    })();
+    res.status(201).json(buscar(ids[0]!));
   });
 
   app.put("/api/lancamentos/:id", (req: Request<{ id: string }>, res) => {
@@ -297,23 +323,37 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     if (!antes) throw new ErroDeUso(404, "Lançamento não encontrado");
     if (antes.tipo === "transferencia" && antes.fatura) throw new ErroDeUso(400, "Para corrigir um pagamento, exclua e registre de novo na fatura");
     const d = validar(req.body, antes);
+    const agora = new Date().toISOString();
+    if (antes.compraId) {
+      if (d.tipo !== "saida" || d.contaId !== antes.contaId || d.data !== antes.data)
+        throw new ErroDeUso(400, "Para mudar a data ou o cartão de uma compra parcelada, exclua as parcelas e lance de novo");
+      const { filtro, valores } = alcance(antes, req.query.escopo);
+      db.prepare(`UPDATE lancamentos SET valor = ?, descricao = ?, categoria_id = ?, atualizado_em = ? WHERE excluido_em IS NULL AND ${filtro}`)
+        .run(d.valor, d.descricao, d.categoriaId, agora, ...valores);
+      return void res.json(buscar(id));
+    }
     db.prepare(`UPDATE lancamentos SET tipo = ?, valor = ?, descricao = ?, categoria_id = ?, conta_id = ?, conta_destino_id = ?, data = ?, fatura = ?, atualizado_em = ?
                 WHERE id = ?`)
-      .run(d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d, antes), new Date().toISOString(), id);
+      .run(d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d, antes), agora, id);
     res.json(buscar(id));
   });
 
   app.delete("/api/lancamentos/:id", (req: Request<{ id: string }>, res) => {
+    const antes = buscar(req.params.id);
+    if (!antes) throw new ErroDeUso(404, "Lançamento não encontrado");
     const agora = new Date().toISOString();
-    const r = db.prepare("UPDATE lancamentos SET excluido_em = ?, atualizado_em = ? WHERE id = ? AND excluido_em IS NULL")
-      .run(agora, agora, req.params.id);
-    if (!r.changes) throw new ErroDeUso(404, "Lançamento não encontrado");
+    const { filtro, valores } = alcance(antes, req.query.escopo);
+    db.prepare(`UPDATE lancamentos SET excluido_em = ?, atualizado_em = ? WHERE excluido_em IS NULL AND ${filtro}`)
+      .run(agora, agora, ...valores);
     res.status(204).end();
   });
 
   app.post("/api/lancamentos/:id/restaurar", (req: Request<{ id: string }>, res) => {
-    const r = db.prepare("UPDATE lancamentos SET excluido_em = NULL, atualizado_em = ? WHERE id = ? AND excluido_em IS NOT NULL")
-      .run(new Date().toISOString(), req.params.id);
+    // Parcelas excluídas juntas (mesmo horário) voltam juntas
+    const r = db.prepare(`
+      UPDATE lancamentos SET excluido_em = NULL, atualizado_em = ?
+      WHERE excluido_em IS NOT NULL AND (id = ? OR (compra_id, excluido_em) = (SELECT compra_id, excluido_em FROM lancamentos WHERE id = ?))`)
+      .run(new Date().toISOString(), req.params.id, req.params.id);
     if (!r.changes) throw new ErroDeUso(404, "Lançamento não encontrado");
     res.json(buscar(req.params.id));
   });

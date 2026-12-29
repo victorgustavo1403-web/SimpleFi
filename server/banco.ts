@@ -72,6 +72,15 @@ const MIGRACOES: ((db: Banco) => void)[] = [
       ALTER TABLE lancamentos ADD COLUMN fatura TEXT;
     `);
   },
+  // Cada parcela é um lançamento próprio, ligado aos outros por compra_id.
+  (db) => {
+    db.exec(`
+      ALTER TABLE lancamentos ADD COLUMN compra_id TEXT;
+      ALTER TABLE lancamentos ADD COLUMN parcela INTEGER;
+      ALTER TABLE lancamentos ADD COLUMN parcelas INTEGER;
+      CREATE INDEX lancamentos_compra ON lancamentos(compra_id) WHERE compra_id IS NOT NULL;
+    `);
+  },
 ];
 
 /** `versao` só é usada nos testes, para criar um banco antigo. */

@@ -1,5 +1,5 @@
 import type {
-  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, FaturaDetalhada, Lancamento, Mes,
+  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, Escopo, FaturaDetalhada, Lancamento, Mes,
 } from "../shared/tipos.ts";
 
 async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promise<T> {
@@ -32,8 +32,9 @@ export const api = {
   fatura: (id: string, mes: string) => pedir<FaturaDetalhada>(`/cartoes/${id}/faturas/${mes}`),
   pagarFatura: (id: string, mes: string, d: DadosPagamento) => pedir<Lancamento>(`/cartoes/${id}/faturas/${mes}/pagamentos`, "POST", d),
   mes: (mes: string) => pedir<Mes>(`/meses/${mes}`),
-  criar: (d: DadosLancamento) => pedir<Lancamento>("/lancamentos", "POST", d),
-  editar: (id: string, d: DadosLancamento) => pedir<Lancamento>(`/lancamentos/${id}`, "PUT", d),
-  excluir: (id: string) => pedir<void>(`/lancamentos/${id}`, "DELETE"),
+  /** Com mais de uma parcela, `valor` é o total da compra */
+  criar: (d: DadosLancamento, parcelas = 1) => pedir<Lancamento>("/lancamentos", "POST", { ...d, parcelas }),
+  editar: (id: string, d: DadosLancamento, escopo: Escopo = "esta") => pedir<Lancamento>(`/lancamentos/${id}?escopo=${escopo}`, "PUT", d),
+  excluir: (id: string, escopo: Escopo = "esta") => pedir<void>(`/lancamentos/${id}?escopo=${escopo}`, "DELETE"),
   restaurar: (id: string) => pedir<Lancamento>(`/lancamentos/${id}/restaurar`, "POST"),
 };

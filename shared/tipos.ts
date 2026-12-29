@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { dataValida } from "./datas.ts";
+import { MAX_PARCELAS } from "./parcelas.ts";
 
 // As mesmas regras valem no formulário e no servidor.
 const comum = {
@@ -24,6 +25,9 @@ const esquemaTransferencia = z.object({
 export const esquemaLancamento = z.discriminatedUnion("tipo", [esquemaMovimento, esquemaTransferencia],
   "Escolha entrada, saída ou transferência");
 
+export const esquemaParcelas = z.int("Número de parcelas inválido").min(1, "Número de parcelas inválido")
+  .max(MAX_PARCELAS, `Use até ${MAX_PARCELAS} parcelas`).default(1);
+
 export const esquemaConta = z.object({
   nome: z.string("Dê um nome para a conta").trim().min(1, "Dê um nome para a conta").max(40, "Use até 40 caracteres"),
   /** Pode ser negativo, como em uma conta no cheque especial. */
@@ -40,11 +44,17 @@ export const esquemaCartao = z.object({
 
 export const esquemaPagamento = z.object({ valor: comum.valor, contaId: comum.contaId, data: comum.data });
 
+/** Ao editar ou excluir uma parcela: só ela, ou ela e as próximas */
+export type Escopo = "esta" | "proximas";
 export type DadosLancamento = z.infer<typeof esquemaLancamento>;
 export type Lancamento = DadosLancamento & {
   id: string;
   /** Mês de fechamento da fatura, em compra no cartão ou pagamento de fatura */
   fatura: string | null;
+  /** Compra parcelada: o que liga as parcelas, o número desta e o total delas */
+  compraId: string | null;
+  parcela: number | null;
+  parcelas: number | null;
 };
 export type Tipo = DadosLancamento["tipo"];
 export type DadosConta = z.infer<typeof esquemaConta>;
