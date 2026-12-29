@@ -1,0 +1,12 @@
+node_modules/
+dist/
+# Dados financeiros: nunca vão para o GitHub
+dados/
+*.db
+*.db-shm
+*.db-wal
+*.csv
+*.ofx
+.env
+test-results/
+playwright-report/

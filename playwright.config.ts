@@ -1,0 +1,22 @@
+import { defineConfig, devices } from "@playwright/test";
+
+const PORTA = 3399;
+// Usa o navegador do sistema quando PW_CHANNEL está definido (ex.: chrome)
+const channel = process.env.PW_CHANNEL;
+
+export default defineConfig({
+  testDir: "tests/e2e",
+  workers: 1, // os testes dividem o mesmo banco temporário
+  retries: 0,
+  use: { baseURL: `http://localhost:${PORTA}`, locale: "pt-BR", channel, trace: "retain-on-failure" },
+  projects: [
+    { name: "computador", use: { ...devices["Desktop Chrome"], channel } },
+    { name: "celular", use: { ...devices["Pixel 7"], channel } },
+  ],
+  webServer: {
+    command: "npm start",
+    url: `http://localhost:${PORTA}/api/saude`,
+    env: { PORTA: String(PORTA), SIMPLEFI_DB: ":memory:" },
+    reuseExistingServer: false,
+  },
+});

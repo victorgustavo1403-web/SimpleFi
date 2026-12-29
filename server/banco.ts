@@ -1,0 +1,82 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { randomUUID } from "node:crypto";
+import Database from "better-sqlite3";
+
+export type Banco = Database.Database;
+
+// Cada item é uma versão do banco. Nunca edite uma versão já publicada: acrescente outra.
+const MIGRACOES: ((db: Banco) => void)[] = [
+  (db) => {
+    // excluido_em guarda a exclusão sem apagar: permite desfazer e, no futuro, sincronizar.
+    db.exec(`
+      CREATE TABLE contas (
+        id TEXT PRIMARY KEY,
+        nome TEXT NOT NULL,
+        saldo_inicial INTEGER NOT NULL DEFAULT 0,
+        criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL, excluido_em TEXT
+      ) STRICT;
+      CREATE TABLE categorias (
+        id TEXT PRIMARY KEY,
+        nome TEXT NOT NULL,
+        tipo TEXT NOT NULL CHECK (tipo IN ('entrada','saida')),
+        cor TEXT NOT NULL,
+        ordem INTEGER NOT NULL DEFAULT 0,
+        criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL, excluido_em TEXT
+      ) STRICT;
+      CREATE TABLE lancamentos (
+        id TEXT PRIMARY KEY,
+        tipo TEXT NOT NULL CHECK (tipo IN ('entrada','saida','transferencia')),
+        valor INTEGER NOT NULL CHECK (valor > 0),
+        descricao TEXT NOT NULL DEFAULT '',
+        categoria_id TEXT REFERENCES categorias(id),
+        conta_id TEXT NOT NULL REFERENCES contas(id),
+        conta_destino_id TEXT REFERENCES contas(id),
+        data TEXT NOT NULL,
+        criado_em TEXT NOT NULL, atualizado_em TEXT NOT NULL, excluido_em TEXT,
+        CHECK ((tipo = 'transferencia') = (conta_destino_id IS NOT NULL)),
+        CHECK ((tipo = 'transferencia') = (categoria_id IS NULL))
+      ) STRICT;
+      CREATE INDEX lancamentos_data ON lancamentos(data) WHERE excluido_em IS NULL;
+    `);
+    const agora = new Date().toISOString();
+    db.prepare("INSERT INTO contas (id, nome, criado_em, atualizado_em) VALUES (?, 'Conta principal', ?, ?)")
+      .run(randomUUID(), agora, agora);
+    const inserir = db.prepare(
+      "INSERT INTO categorias (id, nome, tipo, cor, ordem, criado_em, atualizado_em) VALUES (?, ?, ?, ?, ?, ?, ?)");
+    const iniciais: [string, string, string][] = [
+      ["Mercado", "saida", "#77b502"],
+      ["Alimentação", "saida", "#fd8552"],
+      ["Transporte", "saida", "#0064af"],
+      ["Moradia", "saida", "#7b3fe4"],
+      ["Contas da casa", "saida", "#edbe03"],
+      ["Saúde", "saida", "#f54526"],
+      ["Lazer", "saida", "#d6478f"],
+      ["Estudos", "saida", "#1f9e9a"],
+      ["Outros gastos", "saida", "#8d8d92"],
+      ["Salário", "entrada", "#77b502"],
+      ["Renda extra", "entrada", "#0064af"],
+      ["Outras entradas", "entrada", "#8d8d92"],
+    ];
+    iniciais.forEach(([nome, tipo, cor], i) => inserir.run(randomUUID(), nome, tipo, cor, i, agora, agora));
+  },
+];
+
+export function abrirBanco(caminho: string): Banco {
+  if (caminho !== ":memory:") mkdirSync(dirname(caminho), { recursive: true });
+  const db = new Database(caminho);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  const atual = db.pragma("user_version", { simple: true }) as number;
+  if (atual > MIGRACOES.length) {
+    db.close();
+    throw new Error("Este banco foi criado por uma versão mais nova do SimpleFi. Atualize o app.");
+  }
+  MIGRACOES.slice(atual).forEach((migrar, i) => {
+    db.transaction(() => {
+      migrar(db);
+      db.pragma(`user_version = ${atual + i + 1}`);
+    })();
+  });
+  return db;
+}
