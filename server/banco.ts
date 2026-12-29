@@ -62,9 +62,20 @@ const MIGRACOES: ((db: Banco) => void)[] = [
   },
   // Conta arquivada sai dos formulários, mas o histórico e o saldo dela continuam valendo.
   (db) => { db.exec("ALTER TABLE contas ADD COLUMN arquivado_em TEXT"); },
+  // O cartão é uma conta cujo saldo é a dívida. fatura = mês de fechamento, gravado na compra e no pagamento.
+  (db) => {
+    db.exec(`
+      ALTER TABLE contas ADD COLUMN tipo TEXT NOT NULL DEFAULT 'conta' CHECK (tipo IN ('conta','cartao'));
+      ALTER TABLE contas ADD COLUMN limite INTEGER;
+      ALTER TABLE contas ADD COLUMN fechamento INTEGER;
+      ALTER TABLE contas ADD COLUMN vencimento INTEGER;
+      ALTER TABLE lancamentos ADD COLUMN fatura TEXT;
+    `);
+  },
 ];
 
-export function abrirBanco(caminho: string): Banco {
+/** `versao` só é usada nos testes, para criar um banco antigo. */
+export function abrirBanco(caminho: string, versao = MIGRACOES.length): Banco {
   if (caminho !== ":memory:") mkdirSync(dirname(caminho), { recursive: true });
   const db = new Database(caminho);
   db.pragma("journal_mode = WAL");
@@ -74,7 +85,7 @@ export function abrirBanco(caminho: string): Banco {
     db.close();
     throw new Error("Este banco foi criado por uma versão mais nova do SimpleFi. Atualize o app.");
   }
-  MIGRACOES.slice(atual).forEach((migrar, i) => {
+  MIGRACOES.slice(atual, versao).forEach((migrar, i) => {
     db.transaction(() => {
       migrar(db);
       db.pragma(`user_version = ${atual + i + 1}`);

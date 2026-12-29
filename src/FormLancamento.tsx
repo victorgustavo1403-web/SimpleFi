@@ -3,13 +3,16 @@ import type { FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { Janela, useAcao } from "./Janela.tsx";
 import { centavosParaCampo, lerValor } from "../shared/dinheiro.ts";
+import { datasDaFatura, faturaDaCompra } from "../shared/cartao.ts";
+import { diaMes } from "../shared/datas.ts";
 import { esquemaLancamento } from "../shared/tipos.ts";
-import type { Categoria, Conta, DadosLancamento, Lancamento, Tipo } from "../shared/tipos.ts";
+import type { Cartao, Categoria, Conta, DadosLancamento, Lancamento, Tipo } from "../shared/tipos.ts";
 
 interface Props {
   categorias: Categoria[];
   contas: Conta[];
-  /** Conta usada no último lançamento */
+  cartoes: Cartao[];
+  /** Conta ou cartão usado no último lançamento */
   ultimaConta: string | null;
   dataInicial: string;
   editando: Lancamento | null;
@@ -18,22 +21,32 @@ interface Props {
   aoFechar: () => void;
 }
 
-export function FormLancamento({ categorias, contas, ultimaConta, dataInicial, editando, aoSalvar, aoExcluir, aoFechar }: Props) {
+export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataInicial, editando, aoSalvar, aoExcluir, aoFechar }: Props) {
   // Contas arquivadas só aparecem se o lançamento em edição já estiver nelas
   const usadas = [editando?.contaId, editando?.tipo === "transferencia" ? editando.contaDestinoId : undefined];
   const opcoes = contas.filter((c) => !c.arquivada || usadas.includes(c.id));
   const ativas = contas.filter((c) => !c.arquivada);
+  const opcoesCartao = cartoes.filter((c) => !c.arquivada || usadas.includes(c.id));
   const [tipo, setTipo] = useState<Tipo>(editando?.tipo ?? "saida");
   const [valor, setValor] = useState(editando ? centavosParaCampo(editando.valor) : "");
   const [descricao, setDescricao] = useState(editando?.descricao ?? "");
   const [categoriaId, setCategoriaId] = useState(editando && editando.tipo !== "transferencia" ? editando.categoriaId : "");
   const [contaId, setContaId] = useState(
-    editando?.contaId ?? ativas.find((c) => c.id === ultimaConta)?.id ?? ativas[0]?.id ?? "");
+    editando?.contaId ?? [...ativas, ...opcoesCartao].find((c) => c.id === ultimaConta)?.id ?? ativas[0]?.id ?? "");
   const [contaDestinoId, setContaDestinoId] = useState(editando?.tipo === "transferencia" ? editando.contaDestinoId : "");
   const [data, setData] = useState(editando?.data ?? dataInicial);
   const { erro, setErro, ocupado, executar } = useAcao();
   const tipos: [Tipo, string][] = [["saida", "Saída"], ["entrada", "Entrada"]];
   if (opcoes.length > 1) tipos.push(["transferencia", "Transferência"]);
+
+  const cartao = tipo === "saida" ? opcoesCartao.find((c) => c.id === contaId) : undefined;
+  const vence = cartao && data ? datasDaFatura(faturaDaCompra(data, cartao.fechamento), cartao).vence : "";
+
+  function trocarTipo(novo: Tipo) {
+    setTipo(novo);
+    setCategoriaId("");
+    if (novo !== "saida" && cartao) setContaId(ativas[0]?.id ?? ""); // cartão só recebe compras
+  }
 
   function enviar(e: FormEvent) {
     e.preventDefault();
@@ -50,7 +63,7 @@ export function FormLancamento({ categorias, contas, ultimaConta, dataInicial, e
         <div className="segmentos" role="group" aria-label="Tipo">
           {tipos.map(([t, rotulo]) => (
             <button key={t} type="button" aria-pressed={tipo === t}
-              onClick={() => { if (t !== tipo) { setTipo(t); setCategoriaId(""); } }}>
+              onClick={() => { if (t !== tipo) trocarTipo(t); }}>
               {rotulo}
             </button>
           ))}
@@ -86,12 +99,17 @@ export function FormLancamento({ categorias, contas, ultimaConta, dataInicial, e
           </label>
         </div>
 
-        {opcoes.length > 1 && (
+        {(opcoes.length > 1 || (tipo === "saida" && opcoesCartao.length > 0)) && (
           <div className={tipo === "transferencia" ? "form-metades" : undefined}>
             <label className="campo">
               <span>{tipo === "transferencia" ? "De" : "Conta"}</span>
               <select value={contaId} onChange={(e) => setContaId(e.target.value)}>
                 {opcoes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                {tipo === "saida" && opcoesCartao.length > 0 && (
+                  <optgroup label="Cartões de crédito">
+                    {opcoesCartao.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                  </optgroup>
+                )}
               </select>
             </label>
             {tipo === "transferencia" && (
@@ -105,6 +123,8 @@ export function FormLancamento({ categorias, contas, ultimaConta, dataInicial, e
             )}
           </div>
         )}
+
+        {vence && <p className="form-nota">Entra na fatura que vence em {diaMes(vence)}.</p>}
 
         {erro && <p className="erro" role="alert">{erro}</p>}
 

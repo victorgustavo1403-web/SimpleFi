@@ -29,6 +29,9 @@ export function nomeDoMes(mes: string): string {
   return nome.charAt(0).toUpperCase() + nome.slice(1);
 }
 
+/** "2026-12-05" -> "05/12" */
+export const diaMes = (data: string) => `${data.slice(8)}/${data.slice(5, 7)}`;
+
 export function rotuloDoDia(data: string, hoje: string): string {
   if (data === hoje) return "Hoje";
   return new Date(`${data}T12:00:00Z`).toLocaleDateString("pt-BR", {

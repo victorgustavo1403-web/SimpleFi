@@ -1,4 +1,6 @@
-import type { Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
+import type {
+  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, DadosPagamento, FaturaDetalhada, Lancamento, Mes,
+} from "../shared/tipos.ts";
 
 async function pedir<T>(caminho: string, metodo = "GET", corpo?: unknown): Promise<T> {
   let r: Response;
@@ -24,6 +26,11 @@ export const api = {
   editarConta: (id: string, d: DadosConta) => pedir<Conta>(`/contas/${id}`, "PUT", d),
   arquivarConta: (id: string) => pedir<Conta>(`/contas/${id}/arquivar`, "POST"),
   reativarConta: (id: string) => pedir<Conta>(`/contas/${id}/reativar`, "POST"),
+  cartoes: () => pedir<Cartao[]>("/cartoes"),
+  criarCartao: (d: DadosCartao) => pedir<Cartao>("/cartoes", "POST", d),
+  editarCartao: (id: string, d: DadosCartao) => pedir<Cartao>(`/cartoes/${id}`, "PUT", d),
+  fatura: (id: string, mes: string) => pedir<FaturaDetalhada>(`/cartoes/${id}/faturas/${mes}`),
+  pagarFatura: (id: string, mes: string, d: DadosPagamento) => pedir<Lancamento>(`/cartoes/${id}/faturas/${mes}/pagamentos`, "POST", d),
   mes: (mes: string) => pedir<Mes>(`/meses/${mes}`),
   criar: (d: DadosLancamento) => pedir<Lancamento>("/lancamentos", "POST", d),
   editar: (id: string, d: DadosLancamento) => pedir<Lancamento>(`/lancamentos/${id}`, "PUT", d),

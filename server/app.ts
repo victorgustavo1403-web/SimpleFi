@@ -4,15 +4,21 @@ import { join } from "node:path";
 import express from "express";
 import type { ErrorRequestHandler, Request, Response } from "express";
 import type { Banco } from "./banco.ts";
-import { esquemaConta, esquemaLancamento } from "../shared/tipos.ts";
-import type { Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes } from "../shared/tipos.ts";
+import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento } from "../shared/tipos.ts";
+import type {
+  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
+} from "../shared/tipos.ts";
+import { datasDaFatura, faturaDaCompra, restante } from "../shared/cartao.ts";
 import { dataLocal, mesValido, somarMeses } from "../shared/datas.ts";
 
 class ErroDeUso extends Error {
   constructor(public status: number, mensagem: string) { super(mensagem); }
 }
 
-const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data";
+const CAMPOS = "id, tipo, valor, descricao, categoria_id AS categoriaId, conta_id AS contaId, conta_destino_id AS contaDestinoId, data, fatura";
+
+/** Conta ou cartão, como está no banco */
+type LinhaConta = Conta & { tipo: "conta" | "cartao"; limite: number; fechamento: number; vencimento: number };
 
 /** categoria, conta e conta de destino, na ordem das colunas */
 const vinculos = (d: DadosLancamento) =>
@@ -48,6 +54,8 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
       const conta = buscarConta(id);
       if (!conta) throw new ErroDeUso(400, "Conta não encontrada");
       if (conta.arquivada && !jaUsadas.includes(id)) throw new ErroDeUso(400, `A conta ${conta.nome} está arquivada`);
+      if (conta.tipo === "cartao" && d.tipo === "entrada") throw new ErroDeUso(400, "No cartão só entram compras");
+      if (conta.tipo === "cartao" && d.tipo === "transferencia") throw new ErroDeUso(400, "Para pagar o cartão, abra a fatura");
     }
     if (d.tipo === "transferencia") return d;
     const categoria = db.prepare("SELECT tipo FROM categorias WHERE id = ? AND excluido_em IS NULL")
@@ -57,31 +65,85 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     return d;
   }
 
-  /** Contas com o saldo até a data informada. */
-  function listarContas(ate: string): Conta[] {
+  /** Fatura em que a compra entra, ou null se não for no cartão. */
+  function faturaDe(d: DadosLancamento, antes?: Lancamento): string | null {
+    const conta = buscarConta(d.contaId)!;
+    if (conta.tipo !== "cartao") return null;
+    if (antes?.fatura && antes.contaId === d.contaId && antes.data === d.data) return antes.fatura;
+    return faturaDaCompra(d.data, conta.fechamento);
+  }
+
+  /** Contas e cartões com o saldo até a data informada. */
+  function listarContas(ate: string): LinhaConta[] {
     const linhas = db.prepare(`
       SELECT c.id, c.nome, c.saldo_inicial AS saldoInicial, c.arquivado_em IS NOT NULL AS arquivada,
+             c.tipo, c.limite, c.fechamento, c.vencimento,
              c.saldo_inicial + COALESCE((
                SELECT SUM(CASE WHEN l.tipo = 'entrada' OR l.conta_destino_id = c.id THEN l.valor ELSE -l.valor END)
                FROM lancamentos l
                WHERE l.excluido_em IS NULL AND l.data <= ? AND (l.conta_id = c.id OR l.conta_destino_id = c.id)
              ), 0) AS saldo
       FROM contas c WHERE c.excluido_em IS NULL ORDER BY c.criado_em, c.rowid`)
-      .all(ate) as (Omit<Conta, "arquivada"> & { arquivada: number })[];
+      .all(ate) as (Omit<LinhaConta, "arquivada"> & { arquivada: number })[];
     return linhas.map((c) => ({ ...c, arquivada: c.arquivada === 1 }));
   }
   const buscarConta = (id: string) => listarContas(hoje()).find((c) => c.id === id);
 
+  /** Contas e cartões aparecem na mesma lista do formulário: o nome não pode se repetir entre eles. */
+  function conferirNome(novo: string, id?: string) {
+    const nome = novo.toLocaleLowerCase("pt-BR");
+    const igual = listarContas(hoje()).find((c) => c.id !== id && c.nome.toLocaleLowerCase("pt-BR") === nome);
+    if (igual) throw new ErroDeUso(400, igual.arquivada ? "Já existe uma conta ou cartão arquivado com esse nome" : "Já existe uma conta ou cartão com esse nome");
+  }
+
   function validarConta(corpo: unknown, id?: string): DadosConta {
     const r = esquemaConta.safeParse(corpo ?? {});
     if (!r.success) throw new ErroDeUso(400, r.error.issues[0]?.message ?? "Dados inválidos");
-    const nome = r.data.nome.toLocaleLowerCase("pt-BR");
-    const igual = listarContas(hoje()).find((c) => c.id !== id && c.nome.toLocaleLowerCase("pt-BR") === nome);
-    if (igual) throw new ErroDeUso(400, igual.arquivada ? "Já existe uma conta arquivada com esse nome" : "Já existe uma conta com esse nome");
+    conferirNome(r.data.nome, id);
     return r.data;
   }
 
-  function contaOu404(id: string): Conta {
+  function validarCartao(corpo: unknown, id?: string): DadosCartao {
+    const r = esquemaCartao.safeParse(corpo ?? {});
+    if (!r.success) throw new ErroDeUso(400, r.error.issues[0]?.message ?? "Dados inválidos");
+    conferirNome(r.data.nome, id);
+    return r.data;
+  }
+
+  function cartaoOu404(id: string): LinhaConta {
+    const conta = buscarConta(id);
+    if (conta?.tipo !== "cartao") throw new ErroDeUso(404, "Cartão não encontrado");
+    return conta;
+  }
+
+  function montarFatura(cartao: LinhaConta, mes: string, total: number, pago: number): Fatura {
+    const datas = datasDaFatura(mes, cartao);
+    const aberta = faturaDaCompra(hoje(), cartao.fechamento);
+    const status = mes > aberta ? "futura" : mes === aberta ? "aberta" : total > pago ? "fechada" : "paga";
+    return { mes, ...datas, status, total, pago };
+  }
+
+  function listarFaturas(cartao: LinhaConta): Fatura[] {
+    const linhas = db.prepare(`
+      SELECT fatura AS mes, SUM(CASE WHEN tipo = 'saida' THEN valor ELSE 0 END) AS total,
+             SUM(CASE WHEN tipo = 'transferencia' THEN valor ELSE 0 END) AS pago
+      FROM lancamentos WHERE excluido_em IS NULL AND fatura IS NOT NULL AND (conta_id = ? OR conta_destino_id = ?)
+      GROUP BY fatura ORDER BY fatura`).all(cartao.id, cartao.id) as { mes: string; total: number; pago: number }[];
+    const aberta = faturaDaCompra(hoje(), cartao.fechamento);
+    if (!linhas.some((l) => l.mes === aberta)) linhas.push({ mes: aberta, total: 0, pago: 0 });
+    return linhas.sort((a, b) => a.mes.localeCompare(b.mes)).map((l) => montarFatura(cartao, l.mes, l.total, l.pago));
+  }
+
+  function listarCartoes(): Cartao[] {
+    // Compras futuras também ocupam o limite
+    return listarContas("9999-12-31").filter((c) => c.tipo === "cartao").map((c) => ({
+      id: c.id, nome: c.nome, limite: c.limite, fechamento: c.fechamento, vencimento: c.vencimento, arquivada: c.arquivada,
+      disponivel: c.limite + c.saldo, faturas: listarFaturas(c),
+    }));
+  }
+  const buscarCartao = (id: string) => listarCartoes().find((c) => c.id === id);
+
+  function contaOu404(id: string): LinhaConta {
     const conta = buscarConta(id);
     if (!conta) throw new ErroDeUso(404, "Conta não encontrada");
     return conta;
@@ -101,7 +163,8 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
   });
 
   app.get("/api/contas", (_req, res) => {
-    res.json(listarContas(hoje()));
+    res.json(listarContas(hoje()).filter((c) => c.tipo === "conta")
+      .map(({ id, nome, saldoInicial, saldo, arquivada }): Conta => ({ id, nome, saldoInicial, saldo, arquivada })));
   });
 
   app.post("/api/contas", (req, res) => {
@@ -114,20 +177,86 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
   });
 
   app.put("/api/contas/:id", (req: Request<{ id: string }>, res) => {
-    const { id } = contaOu404(req.params.id);
+    const { id, tipo } = contaOu404(req.params.id);
+    if (tipo !== "conta") throw new ErroDeUso(404, "Conta não encontrada");
     const d = validarConta(req.body, id);
     db.prepare("UPDATE contas SET nome = ?, saldo_inicial = ?, atualizado_em = ? WHERE id = ?")
       .run(d.nome, d.saldoInicial, new Date().toISOString(), id);
     res.json(buscarConta(id));
   });
 
+  app.get("/api/cartoes", (_req, res) => { res.json(listarCartoes()); });
+
+  app.post("/api/cartoes", (req, res) => {
+    const d = validarCartao(req.body);
+    const id = randomUUID();
+    const agora = new Date().toISOString();
+    db.prepare(`INSERT INTO contas (id, nome, tipo, limite, fechamento, vencimento, criado_em, atualizado_em)
+                VALUES (?, ?, 'cartao', ?, ?, ?, ?, ?)`).run(id, d.nome, d.limite, d.fechamento, d.vencimento, agora, agora);
+    res.status(201).json(buscarCartao(id));
+  });
+
+  app.put("/api/cartoes/:id", (req: Request<{ id: string }>, res) => {
+    const antes = cartaoOu404(req.params.id);
+    const d = validarCartao(req.body, antes.id);
+    const agora = new Date().toISOString();
+    db.transaction(() => {
+      db.prepare("UPDATE contas SET nome = ?, limite = ?, fechamento = ?, vencimento = ?, atualizado_em = ? WHERE id = ?")
+        .run(d.nome, d.limite, d.fechamento, d.vencimento, agora, antes.id);
+      if (d.fechamento === antes.fechamento) return;
+      // Mudou o fechamento: fatura já fechada fica como está; o que estava em aberto é redistribuído.
+      const abertos = db.prepare("SELECT id, data FROM lancamentos WHERE (conta_id = ? OR conta_destino_id = ?) AND fatura >= ?")
+        .all(antes.id, antes.id, faturaDaCompra(hoje(), antes.fechamento)) as { id: string; data: string }[];
+      const mover = db.prepare("UPDATE lancamentos SET fatura = ?, atualizado_em = ? WHERE id = ?");
+      for (const l of abertos) mover.run(faturaDaCompra(l.data, d.fechamento), agora, l.id);
+    })();
+    res.json(buscarCartao(antes.id));
+  });
+
+  app.get("/api/cartoes/:id/faturas/:mes", (req: Request<{ id: string; mes: string }>, res) => {
+    const cartao = cartaoOu404(req.params.id);
+    const { mes } = req.params;
+    if (!mesValido(mes)) throw new ErroDeUso(400, "Mês inválido");
+    const itens = db.prepare(`
+      SELECT ${CAMPOS} FROM lancamentos
+      WHERE excluido_em IS NULL AND fatura = ? AND (conta_id = ? OR conta_destino_id = ?)
+      ORDER BY data DESC, criado_em DESC, rowid DESC`).all(mes, cartao.id, cartao.id) as Lancamento[];
+    const compras = itens.filter((l) => l.tipo === "saida");
+    const pagamentos = itens.filter((l) => l.tipo === "transferencia");
+    const somar = (ls: Lancamento[]) => ls.reduce((s, l) => s + l.valor, 0);
+    res.json({ ...montarFatura(cartao, mes, somar(compras), somar(pagamentos)), compras, pagamentos } satisfies FaturaDetalhada);
+  });
+
+  // Pagar a fatura é uma transferência da conta para o cartão: não conta como um novo gasto.
+  app.post("/api/cartoes/:id/faturas/:mes/pagamentos", (req: Request<{ id: string; mes: string }>, res) => {
+    const cartao = cartaoOu404(req.params.id);
+    const { mes } = req.params;
+    const r = esquemaPagamento.safeParse(req.body ?? {});
+    if (!r.success) throw new ErroDeUso(400, r.error.issues[0]?.message ?? "Dados inválidos");
+    const d = r.data;
+    const conta = buscarConta(d.contaId);
+    if (conta?.tipo !== "conta") throw new ErroDeUso(400, "Escolha a conta que vai pagar");
+    if (conta.arquivada) throw new ErroDeUso(400, `A conta ${conta.nome} está arquivada`);
+    if (d.data > hoje()) throw new ErroDeUso(400, "A data do pagamento não pode ser no futuro");
+    const falta = restante(listarFaturas(cartao).find((f) => f.mes === mes) ?? { total: 0, pago: 0 });
+    if (falta === 0) throw new ErroDeUso(400, "Esta fatura não tem nada a pagar");
+    if (d.valor > falta) throw new ErroDeUso(400, "O valor é maior do que falta pagar");
+    const id = randomUUID();
+    const agora = new Date().toISOString();
+    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, conta_id, conta_destino_id, data, fatura, criado_em, atualizado_em)
+                VALUES (?, 'transferencia', ?, ?, ?, ?, ?, ?, ?)`).run(id, d.valor, conta.id, cartao.id, d.data, mes, agora, agora);
+    res.status(201).json(buscar(id));
+  });
+
+  // Arquivar e reativar valem para contas e cartões
   app.post("/api/contas/:id/arquivar", (req: Request<{ id: string }>, res) => {
-    const { id } = contaOu404(req.params.id);
+    const { id, tipo } = contaOu404(req.params.id);
     // Com lançamentos futuros incluídos: arquivar não pode esconder dinheiro.
     const contas = listarContas("9999-12-31");
-    if (!contas.some((c) => c.id !== id && !c.arquivada)) throw new ErroDeUso(400, "Mantenha pelo menos uma conta ativa");
+    if (tipo === "conta" && !contas.some((c) => c.id !== id && c.tipo === "conta" && !c.arquivada)) throw new ErroDeUso(400, "Mantenha pelo menos uma conta ativa");
     if (contas.find((c) => c.id === id)!.saldo !== 0)
-      throw new ErroDeUso(400, "Zere o saldo antes de arquivar, contando os lançamentos futuros. Você pode transferir para outra conta.");
+      throw tipo === "cartao" ? new ErroDeUso(400, "Quite todas as faturas antes de arquivar o cartão")
+        : new ErroDeUso(400, "Zere o saldo antes de arquivar, contando os lançamentos futuros. Você pode transferir para outra conta.");
     const agora = new Date().toISOString();
     db.prepare("UPDATE contas SET arquivado_em = ?, atualizado_em = ? WHERE id = ?").run(agora, agora, id);
     res.json(buscarConta(id));
@@ -142,11 +271,8 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
   app.get("/api/meses/:mes", (req: Request<{ mes: string }>, res) => {
     const { mes } = req.params;
     if (!mesValido(mes)) throw new ErroDeUso(400, "Mês inválido");
-    const { saldo } = db.prepare(`
-      SELECT (SELECT COALESCE(SUM(saldo_inicial), 0) FROM contas WHERE excluido_em IS NULL)
-           + (SELECT COALESCE(SUM(CASE tipo WHEN 'entrada' THEN valor WHEN 'saida' THEN -valor ELSE 0 END), 0)
-              FROM lancamentos WHERE excluido_em IS NULL AND data <= ?) AS saldo`)
-      .get(hoje()) as { saldo: number };
+    // Só o dinheiro das contas: a dívida do cartão sai do saldo quando a fatura é paga
+    const saldo = listarContas(hoje()).reduce((s, c) => s + (c.tipo === "conta" ? c.saldo : 0), 0);
     const lancamentos = db.prepare(`
       SELECT ${CAMPOS} FROM lancamentos
       WHERE excluido_em IS NULL AND data >= ? AND data < ?
@@ -159,9 +285,9 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     const d = validar(req.body);
     const id = randomUUID();
     const agora = new Date().toISOString();
-    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, criado_em, atualizado_em)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, agora, agora);
+    db.prepare(`INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, fatura, criado_em, atualizado_em)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d), agora, agora);
     res.status(201).json(buscar(id));
   });
 
@@ -169,10 +295,11 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal }: Opcoes = {}
     const { id } = req.params;
     const antes = buscar(id);
     if (!antes) throw new ErroDeUso(404, "Lançamento não encontrado");
+    if (antes.tipo === "transferencia" && antes.fatura) throw new ErroDeUso(400, "Para corrigir um pagamento, exclua e registre de novo na fatura");
     const d = validar(req.body, antes);
-    db.prepare(`UPDATE lancamentos SET tipo = ?, valor = ?, descricao = ?, categoria_id = ?, conta_id = ?, conta_destino_id = ?, data = ?, atualizado_em = ?
+    db.prepare(`UPDATE lancamentos SET tipo = ?, valor = ?, descricao = ?, categoria_id = ?, conta_id = ?, conta_destino_id = ?, data = ?, fatura = ?, atualizado_em = ?
                 WHERE id = ?`)
-      .run(d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, new Date().toISOString(), id);
+      .run(d.tipo, d.valor, d.descricao, ...vinculos(d), d.data, faturaDe(d, antes), new Date().toISOString(), id);
     res.json(buscar(id));
   });
 

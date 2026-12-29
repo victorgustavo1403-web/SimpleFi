@@ -30,10 +30,26 @@ export const esquemaConta = z.object({
   saldoInicial: z.int("Informe um saldo válido").min(-99_999_999_999, "Valor alto demais").max(99_999_999_999, "Valor alto demais"),
 });
 
+const dia = z.int("Escolha um dia de 1 a 31").min(1, "Escolha um dia de 1 a 31").max(31, "Escolha um dia de 1 a 31");
+export const esquemaCartao = z.object({
+  nome: z.string("Dê um nome para o cartão").trim().min(1, "Dê um nome para o cartão").max(40, "Use até 40 caracteres"),
+  limite: z.int("Informe um limite válido").positive("O limite precisa ser maior que zero").max(99_999_999_999, "Valor alto demais"),
+  fechamento: dia,
+  vencimento: dia,
+});
+
+export const esquemaPagamento = z.object({ valor: comum.valor, contaId: comum.contaId, data: comum.data });
+
 export type DadosLancamento = z.infer<typeof esquemaLancamento>;
-export type Lancamento = DadosLancamento & { id: string };
+export type Lancamento = DadosLancamento & {
+  id: string;
+  /** Mês de fechamento da fatura, em compra no cartão ou pagamento de fatura */
+  fatura: string | null;
+};
 export type Tipo = DadosLancamento["tipo"];
 export type DadosConta = z.infer<typeof esquemaConta>;
+export type DadosCartao = z.infer<typeof esquemaCartao>;
+export type DadosPagamento = z.infer<typeof esquemaPagamento>;
 
 export interface Categoria { id: string; nome: string; tipo: Exclude<Tipo, "transferencia">; cor: string }
 export interface Conta extends DadosConta {
@@ -43,12 +59,32 @@ export interface Conta extends DadosConta {
   arquivada: boolean;
 }
 
+export interface Fatura {
+  /** Mês em que fecha */
+  mes: string;
+  fecha: string;
+  vence: string;
+  status: "futura" | "aberta" | "fechada" | "paga";
+  total: number;
+  pago: number;
+}
+export interface FaturaDetalhada extends Fatura { compras: Lancamento[]; pagamentos: Lancamento[] }
+
+export interface Cartao extends DadosCartao {
+  id: string;
+  arquivada: boolean;
+  /** Limite menos tudo o que ainda não foi pago */
+  disponivel: number;
+  /** Da mais antiga para a mais nova; a aberta sempre está na lista */
+  faturas: Fatura[];
+}
+
 export interface Mes {
   mes: string;
   entradas: number;
   saidas: number;
   anterior: { entradas: number; saidas: number };
-  /** Saldo de todas as contas até hoje. Lançamento com data futura ainda não conta. */
+  /** Saldo de todas as contas até hoje, sem os cartões. Lançamento com data futura ainda não conta. */
   saldo: number;
   lancamentos: Lancamento[];
 }

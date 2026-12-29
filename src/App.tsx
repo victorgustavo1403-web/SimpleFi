@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownLeft, ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Moon, Plus, Scale, Search, Sun, Wallet } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { api } from "./api.ts";
+import { FormCartao } from "./FormCartao.tsx";
 import { FormConta } from "./FormConta.tsx";
 import { FormLancamento } from "./FormLancamento.tsx";
-import { dataLocal, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
+import { JanelaFatura } from "./JanelaFatura.tsx";
+import { restante } from "../shared/cartao.ts";
+import { dataLocal, diaMes, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
 import { formatarCentavos } from "../shared/dinheiro.ts";
-import type { Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes, Tipo } from "../shared/tipos.ts";
+import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Lancamento, Mes, Tipo } from "../shared/tipos.ts";
 
 const semAcento = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
@@ -26,6 +29,22 @@ const ultimaConta = {
   guardar: (id: string) => { try { localStorage.setItem("simplefi-conta", id); } catch { /* sem armazenamento */ } },
 };
 
+function CartaoResumo({ cartao, hoje, aoAbrir }: { cartao: Cartao; hoje: string; aoAbrir: (mes: string) => void }) {
+  // A fatura fechada e não paga mais antiga vem antes da aberta
+  const f = cartao.faturas.find((x) => x.status === "fechada") ?? cartao.faturas.find((x) => x.status === "aberta")!;
+  const vencida = f.status === "fechada" && f.vence < hoje;
+  return (
+    <button className="conta" title="Ver fatura" onClick={() => aoAbrir(f.mes)}>
+      <span>{cartao.nome}</span>
+      <b>{formatarCentavos(restante(f))}</b>
+      <small className={vencida ? "vencida" : undefined}>
+        {f.status === "aberta" ? `Fatura aberta, fecha ${diaMes(f.fecha)}` : `Fatura fechada, ${vencida ? "venceu" : "vence"} ${diaMes(f.vence)}`}
+      </small>
+      <small>Disponível: {formatarCentavos(cartao.disponivel)}</small>
+    </button>
+  );
+}
+
 function comparar(atual: number, antes: number): string {
   if (antes === 0) return "sem dados no mês anterior";
   const p = Math.round(((atual - antes) / antes) * 100);
@@ -38,8 +57,11 @@ export function App() {
   const [dados, setDados] = useState<Mes | null>(null);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [contas, setContas] = useState<Conta[]>([]);
+  const [cartoes, setCartoes] = useState<Cartao[]>([]);
   const [form, setForm] = useState<{ editando: Lancamento | null } | null>(null);
   const [formConta, setFormConta] = useState<{ editando: Conta | null } | null>(null);
+  const [formCartao, setFormCartao] = useState<{ editando: Cartao | null } | null>(null);
+  const [fatura, setFatura] = useState<{ cartaoId: string; mes: string } | null>(null);
   const [aviso, setAviso] = useState<{ texto: string; desfazer?: string } | null>(null);
   const [erro, setErro] = useState("");
   const [busca, setBusca] = useState("");
@@ -51,8 +73,8 @@ export function App() {
   const carregar = useCallback(async (qual: string) => {
     const n = ++pedido.current; // descarta resposta de um mês que já não está na tela
     try {
-      const [novo, cts] = await Promise.all([api.mes(qual), api.contas()]);
-      if (n === pedido.current) { setDados(novo); setContas(cts); setErro(""); }
+      const [novo, cts, crt] = await Promise.all([api.mes(qual), api.contas(), api.cartoes()]);
+      if (n === pedido.current) { setDados(novo); setContas(cts); setCartoes(crt); setErro(""); }
     } catch (e) {
       if (n === pedido.current) setErro((e as Error).message);
     }
@@ -108,16 +130,28 @@ export function App() {
   }
 
   async function excluir() {
-    const id = form!.editando!.id;
+    await excluirPorId(form!.editando!.id, "Lançamento excluído");
+  }
+
+  async function excluirPorId(id: string, texto: string) {
     await api.excluir(id);
     setForm(null);
-    setAviso({ texto: "Lançamento excluído", desfazer: id });
+    setFatura(null);
+    setAviso({ texto, desfazer: id });
     await carregar(mes);
+  }
+
+  /** Pagamento de fatura abre a fatura; o resto abre o formulário. */
+  function abrirLancamento(l: Lancamento) {
+    if (l.tipo === "transferencia" && l.fatura) setFatura({ cartaoId: l.contaDestinoId, mes: l.fatura });
+    else setForm({ editando: l });
   }
 
   async function concluirConta(acao: Promise<unknown>, texto: string) {
     await acao;
     setFormConta(null);
+    setFormCartao(null);
+    setFatura(null);
     setAviso({ texto });
     await carregar(mes);
   }
@@ -133,7 +167,7 @@ export function App() {
   }
 
   const porId = useMemo(() => new Map(categorias.map((c) => [c.id, c])), [categorias]);
-  const contaPorId = useMemo(() => new Map(contas.map((c) => [c.id, c])), [contas]);
+  const contaPorId = useMemo(() => new Map([...contas, ...cartoes].map((c) => [c.id, c])), [contas, cartoes]);
   const atual = dados?.mes === mes ? dados : null;
   const lancamentos = useMemo(() => atual?.lancamentos ?? [], [atual]);
 
@@ -152,7 +186,7 @@ export function App() {
       if (filtroCategoria && (transferencia || l.categoriaId !== filtroCategoria)) continue;
       const nomes = [
         l.descricao,
-        transferencia ? "Transferência" : porId.get(l.categoriaId)?.nome,
+        transferencia ? (l.fatura ? "Pagamento de fatura" : "Transferência") : porId.get(l.categoriaId)?.nome,
         contaPorId.get(l.contaId)?.nome,
         transferencia && contaPorId.get(l.contaDestinoId)?.nome,
       ].filter(Boolean).join(" ");
@@ -165,6 +199,10 @@ export function App() {
   const hoje = dataLocal();
   const ativas = contas.filter((c) => !c.arquivada);
   const arquivadas = contas.filter((c) => c.arquivada);
+  const cartoesAtivos = cartoes.filter((c) => !c.arquivada);
+  const cartoesArquivados = cartoes.filter((c) => c.arquivada);
+  const mostrarConta = contas.length + cartoes.length > 1;
+  const cartaoAberto = fatura && cartoes.find((c) => c.id === fatura.cartaoId);
   const pronto = categorias.length > 0 && contas.length > 0;
   const maior = gastos[0]?.[1] ?? 1;
 
@@ -204,7 +242,7 @@ export function App() {
         {atual && (
           <>
             <div className="indicadores">
-              <Indicador rotulo="Saldo hoje" valor={atual.saldo} Icone={Wallet} base="todas as contas" />
+              <Indicador rotulo="Saldo hoje" valor={atual.saldo} Icone={Wallet} base={cartoes.length ? "contas, sem os cartões" : "todas as contas"} />
               <Indicador rotulo="Entradas" valor={atual.entradas} Icone={ArrowDownLeft} base={comparar(atual.entradas, atual.anterior.entradas)} />
               <Indicador rotulo="Saídas" valor={atual.saidas} Icone={ArrowUpRight} base={comparar(atual.saidas, atual.anterior.saidas)} />
               <Indicador rotulo="Resultado" valor={atual.entradas - atual.saidas} Icone={Scale} base="entradas menos saídas" />
@@ -213,7 +251,10 @@ export function App() {
             <section className="cartao contas" aria-labelledby="t-contas">
               <div className="cartao-topo">
                 <h2 id="t-contas">Contas</h2>
-                <button className="link" onClick={() => setFormConta({ editando: null })}>Nova conta</button>
+                <span className="cartao-links">
+                  <button className="link" onClick={() => setFormConta({ editando: null })}>Nova conta</button>
+                  <button className="link" onClick={() => setFormCartao({ editando: null })}>Novo cartão</button>
+                </span>
               </div>
               <ul className="contas-lista">
                 {ativas.map((c) => (
@@ -240,6 +281,27 @@ export function App() {
               )}
             </section>
 
+            {cartoes.length > 0 && (
+              <section className="cartao contas" aria-labelledby="t-cartoes">
+                <div className="cartao-topo"><h2 id="t-cartoes">Cartões de crédito</h2></div>
+                <ul className="contas-lista">
+                  {cartoesAtivos.map((c) => (
+                    <li key={c.id}><CartaoResumo cartao={c} hoje={hoje} aoAbrir={(m) => setFatura({ cartaoId: c.id, mes: m })} /></li>
+                  ))}
+                </ul>
+                {cartoesArquivados.length > 0 && (
+                  <details className="arquivadas">
+                    <summary>Cartões arquivados ({cartoesArquivados.length})</summary>
+                    <ul className="contas-lista">
+                      {cartoesArquivados.map((c) => (
+                        <li key={c.id}><CartaoResumo cartao={c} hoje={hoje} aoAbrir={(m) => setFatura({ cartaoId: c.id, mes: m })} /></li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </section>
+            )}
+
             <div className="colunas">
               <section className="cartao" aria-labelledby="t-lista">
                 <div className="cartao-topo">
@@ -263,19 +325,19 @@ export function App() {
                       {itens.map((l) => {
                         const transferencia = l.tipo === "transferencia";
                         const c = transferencia ? undefined : porId.get(l.categoriaId);
-                        const titulo = transferencia ? "Transferência" : c?.nome;
+                        const titulo = transferencia ? (l.fatura ? "Pagamento de fatura" : "Transferência") : c?.nome;
                         const conta = contaPorId.get(l.contaId)?.nome;
                         return (
                           <li key={l.id}>
-                            <button className="lancamento" disabled={!pronto} onClick={() => setForm({ editando: l })}>
+                            <button className="lancamento" disabled={!pronto} onClick={() => abrirLancamento(l)}>
                               <i style={{ background: c?.cor ?? "var(--suave)" }} />
                               <span className="lancamento-texto">
                                 <b>{l.descricao || titulo}</b>
-                                {(l.descricao || contas.length > 1) && (
+                                {(l.descricao || mostrarConta) && (
                                   <small>
                                     {l.descricao && titulo}
-                                    {l.descricao && contas.length > 1 && " · "}
-                                    {contas.length > 1 && conta}
+                                    {l.descricao && mostrarConta && " · "}
+                                    {mostrarConta && conta}
                                     {transferencia && <> <ArrowRight size={11} aria-label="para" /> {contaPorId.get(l.contaDestinoId)?.nome}</>}
                                   </small>
                                 )}
@@ -325,10 +387,29 @@ export function App() {
       </div>
 
       {form && (
-        <FormLancamento key={form.editando?.id ?? "novo"} categorias={categorias} contas={contas} editando={form.editando}
+        <FormLancamento key={form.editando?.id ?? "novo"} categorias={categorias} contas={contas} cartoes={cartoes} editando={form.editando}
           ultimaConta={ultimaConta.ler()}
           dataInicial={mes === hoje.slice(0, 7) ? hoje : `${mes}-01`}
           aoSalvar={salvar} aoExcluir={excluir} aoFechar={() => setForm(null)} />
+      )}
+
+      {fatura && cartaoAberto && (
+        <JanelaFatura key={`${fatura.cartaoId} ${fatura.mes}`} cartao={cartaoAberto} mes={fatura.mes} contas={ativas} categorias={porId}
+          aoMudarMes={(m) => setFatura({ ...fatura, mes: m })}
+          aoPagar={(d) => concluirConta(api.pagarFatura(cartaoAberto.id, fatura.mes, d), "Pagamento registrado")}
+          aoExcluirPagamento={(id) => excluirPorId(id, "Pagamento excluído")}
+          aoAbrirCompra={(l) => { setFatura(null); setForm({ editando: l }); }}
+          aoEditarCartao={() => { setFatura(null); setFormCartao({ editando: cartaoAberto }); }}
+          aoFechar={() => setFatura(null)} />
+      )}
+
+      {formCartao && (
+        <FormCartao key={formCartao.editando?.id ?? "novo"} editando={formCartao.editando} aoFechar={() => setFormCartao(null)}
+          aoSalvar={(d) => formCartao.editando
+            ? concluirConta(api.editarCartao(formCartao.editando.id, d), "Cartão atualizado")
+            : concluirConta(api.criarCartao(d), "Cartão criado")}
+          aoArquivar={() => concluirConta(api.arquivarConta(formCartao.editando!.id), "Cartão arquivado")}
+          aoReativar={() => concluirConta(api.reativarConta(formCartao.editando!.id), "Cartão reativado")} />
       )}
 
       {formConta && (

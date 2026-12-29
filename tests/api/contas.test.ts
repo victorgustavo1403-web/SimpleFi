@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
 import { beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { abrirBanco } from "../../server/banco.ts";
@@ -132,12 +131,11 @@ it("atualiza um banco da primeira versão sem perder dados", () => {
   const pasta = mkdtempSync(join(tmpdir(), "simplefi-"));
   try {
     const caminho = join(pasta, "t.db");
-    abrirBanco(caminho).close();
-    const antigo = new Database(caminho);
-    antigo.exec("ALTER TABLE contas DROP COLUMN arquivado_em; UPDATE contas SET nome = 'Minha conta'; PRAGMA user_version = 1");
+    const antigo = abrirBanco(caminho, 1);
+    antigo.exec("UPDATE contas SET nome = 'Minha conta'");
     antigo.close();
     const db = abrirBanco(caminho);
-    expect(db.prepare("SELECT nome, arquivado_em FROM contas").all()).toEqual([{ nome: "Minha conta", arquivado_em: null }]);
+    expect(db.prepare("SELECT nome, arquivado_em, tipo FROM contas").all()).toEqual([{ nome: "Minha conta", arquivado_em: null, tipo: "conta" }]);
     db.close();
   } finally {
     rmSync(pasta, { recursive: true, force: true });

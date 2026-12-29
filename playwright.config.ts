@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const PORTA = 3399;
+const PORTA = Number(process.env.PORTA_TESTE ?? 3399);
 // Usa o navegador do sistema quando PW_CHANNEL está definido (ex.: chrome)
 const channel = process.env.PW_CHANNEL;
 
