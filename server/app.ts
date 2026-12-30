@@ -2,15 +2,20 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import express from "express";
+import { z } from "zod";
 import type { ErrorRequestHandler, Request, Response } from "express";
 import type { Backups } from "./backup.ts";
 import type { Banco } from "./banco.ts";
+import { rotasDeCategorias } from "./categorias.ts";
 import { montarCsv } from "./csv.ts";
 import { ErroDeUso } from "./erros.ts";
+import { rotaDeGraficos } from "./graficos.ts";
+import { corpoDaImportacao, rotasDeImportacao } from "./importar.ts";
+import type { Pin } from "./pin.ts";
 import { recorrentes } from "./recorrentes.ts";
 import { esquemaCartao, esquemaConta, esquemaLancamento, esquemaPagamento, esquemaParcelas } from "../shared/tipos.ts";
 import type {
-  Cartao, Categoria, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
+  Cartao, Conta, DadosCartao, DadosConta, DadosLancamento, Fatura, FaturaDetalhada, Lancamento, Mes,
 } from "../shared/tipos.ts";
 import { datasDaFatura, faturaDaCompra, restante } from "../shared/cartao.ts";
 import { dataDaParcela, dividirParcelas } from "../shared/parcelas.ts";
@@ -26,25 +31,31 @@ type LinhaConta = Conta & { tipo: "conta" | "cartao"; limite: number; fechamento
 const vinculos = (d: DadosLancamento) =>
   d.tipo === "transferencia" ? [null, d.contaId, d.contaDestinoId] : [d.categoriaId, d.contaId, null];
 
-interface Opcoes { pastaTela?: string; hoje?: () => string; backups?: Backups }
+interface Opcoes { pastaTela?: string; hoje?: () => string; backups?: Backups; pin?: Pin }
 
-const hostPermitido = (host: string) => host === "localhost" || host === "127.0.0.1" || host.endsWith(".ts.net");
+const hostLocal = (host: string) => host === "localhost" || host === "127.0.0.1";
 
-export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Opcoes = {}) {
+export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups, pin }: Opcoes = {}) {
   const app = express();
   app.disable("x-powered-by");
 
   // Só atende pelo próprio computador ou pela rede privada do Tailscale.
   // Impede que um site malicioso aponte o domínio dele para este servidor.
   app.use((req, res, next) => {
+    const host = req.hostname ?? "";
     // Origin vem do navegador: recusa também um comando enviado por outro site aberto nele.
     const origem = req.get("Origin");
-    const deFora = origem !== undefined && !(URL.canParse(origem) && hostPermitido(new URL(origem).hostname));
-    if (hostPermitido(req.hostname ?? "") && !deFora) return next();
+    const de = origem === undefined ? host : URL.canParse(origem) ? new URL(origem).hostname : "";
+    const mesmoSite = de === host || (hostLocal(de) && hostLocal(host));
+    // O Tailscale marca o que chega pelo Funnel, que é aberto para a internet.
+    const publico = req.get("Tailscale-Funnel-Request") !== undefined;
+    if ((hostLocal(host) || host.endsWith(".ts.net")) && mesmoSite && !publico) return next();
     res.status(403).json({ erro: "Endereço não permitido" });
   });
+  app.use("/api/importar", corpoDaImportacao);
   app.use(express.json({ limit: "50kb" }));
   app.use("/api", (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); });
+  pin?.rotas(app); // antes das outras rotas: sem o PIN, nenhuma responde
 
   const buscar = (id: string) =>
     db.prepare(`SELECT ${CAMPOS} FROM lancamentos WHERE id = ? AND excluido_em IS NULL`).get(id) as Lancamento | undefined;
@@ -64,9 +75,11 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
       if (conta.tipo === "cartao" && d.tipo === "transferencia") throw new ErroDeUso(400, "Para pagar o cartão, abra a fatura");
     }
     if (d.tipo === "transferencia") return d;
-    const categoria = db.prepare("SELECT tipo FROM categorias WHERE id = ? AND excluido_em IS NULL")
-      .get(d.categoriaId) as { tipo: string } | undefined;
+    const categoria = db.prepare("SELECT tipo, arquivado_em AS arquivada FROM categorias WHERE id = ? AND excluido_em IS NULL")
+      .get(d.categoriaId) as { tipo: string; arquivada: string | null } | undefined;
     if (!categoria) throw new ErroDeUso(400, "Categoria não encontrada");
+    if (categoria.arquivada && !(antes && antes.tipo !== "transferencia" && antes.categoriaId === d.categoriaId))
+      throw new ErroDeUso(400, "Esta categoria está arquivada");
     if (categoria.tipo !== d.tipo) throw new ErroDeUso(400, "A categoria não combina com o tipo do lançamento");
     return d;
   }
@@ -184,9 +197,11 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
 
   app.get("/api/saude", (_req, res) => { res.json({ ok: true }); });
 
-  app.get("/api/categorias", (_req, res) => {
-    res.json(db.prepare("SELECT id, nome, tipo, cor FROM categorias WHERE excluido_em IS NULL ORDER BY ordem").all() as Categoria[]);
-  });
+  rotasDeCategorias(app, db, repeticoes.usaCategoria);
+
+  // Só o dinheiro das contas: a dívida do cartão sai do saldo quando a fatura é paga
+  const saldoEm = (ate: string) => listarContas(ate).reduce((s, c) => s + (c.tipo === "conta" ? c.saldo : 0), 0);
+  rotaDeGraficos(app, { db, hoje, totais, saldoEm });
 
   app.get("/api/contas", (_req, res) => {
     res.json(listarContas(hoje()).filter((c) => c.tipo === "conta")
@@ -278,6 +293,13 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
     res.status(201).json(buscar(id));
   });
 
+  rotasDeImportacao(app, {
+    db, validar, vinculos,
+    conferirConta(id) {
+      if (contaOu404(id).tipo !== "conta") throw new ErroDeUso(400, "Escolha uma conta, não um cartão");
+    },
+  });
+
   // Arquivar e reativar valem para contas e cartões
   app.post("/api/contas/:id/arquivar", (req: Request<{ id: string }>, res) => {
     const { id, tipo } = contaOu404(req.params.id);
@@ -302,8 +324,7 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
   app.get("/api/meses/:mes", (req: Request<{ mes: string }>, res) => {
     const { mes } = req.params;
     if (!mesValido(mes)) throw new ErroDeUso(400, "Mês inválido");
-    // Só o dinheiro das contas: a dívida do cartão sai do saldo quando a fatura é paga
-    const saldo = listarContas(hoje()).reduce((s, c) => s + (c.tipo === "conta" ? c.saldo : 0), 0);
+    const saldo = saldoEm(hoje());
     const lancamentos = db.prepare(`
       SELECT ${CAMPOS} FROM lancamentos
       WHERE excluido_em IS NULL AND data >= ? AND data < ?
@@ -312,7 +333,16 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
     res.json({ mes, ...totais(mes), anterior: totais(somarMeses(mes, -1)), saldo, lancamentos, previstos: repeticoes.previstos(mes) } satisfies Mes);
   });
 
+  // O aparelho escolhe o `id`: se a resposta se perder e ele enviar de novo, o lançamento não se repete.
   app.post("/api/lancamentos", (req, res) => {
+    const pedido = z.uuid().default(() => randomUUID()).safeParse(req.body?.id);
+    if (!pedido.success) throw new ErroDeUso(400, "Identificador inválido");
+    const id = pedido.data;
+    const daCompra = "id = ? OR compra_id = (SELECT compra_id FROM lancamentos WHERE id = ?)";
+    const { feito, mexido } = db.prepare(`SELECT COUNT(*) AS feito, MAX(atualizado_em > criado_em) AS mexido FROM lancamentos WHERE ${daCompra}`)
+      .get(id, id) as { feito: number; mexido: number | null };
+    // `corrigido`: a pessoa mudou o lançamento antes de saber que ele já tinha chegado. Só vale se ninguém mexeu nele aqui depois.
+    if (feito && (mexido || req.body.corrigido !== true)) return void res.json(buscar(id) ?? { id });
     const d = validar(req.body);
     const p = esquemaParcelas.safeParse(req.body?.parcelas);
     if (!p.success) throw new ErroDeUso(400, p.error.issues[0]?.message ?? "Número de parcelas inválido");
@@ -327,8 +357,9 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
       INSERT INTO lancamentos (id, tipo, valor, descricao, categoria_id, conta_id, conta_destino_id, data, fatura,
                                compra_id, parcela, parcelas, criado_em, atualizado_em)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    const ids = dividirParcelas(d.valor, parcelas).map(() => randomUUID());
+    const ids = dividirParcelas(d.valor, parcelas).map((_, i) => i ? randomUUID() : id);
     db.transaction(() => {
+      if (feito) db.prepare(`DELETE FROM lancamentos WHERE ${daCompra}`).run(id, id);
       dividirParcelas(d.valor, parcelas).forEach((valor, i) =>
         inserir.run(ids[i], d.tipo, valor, d.descricao, ...vinculos(d), dataDaParcela(d.data, i), fatura && somarMeses(fatura, i),
           compraId, compraId && i + 1, compraId && parcelas, agora, agora));
@@ -418,6 +449,7 @@ export function criarApp(db: Banco, { pastaTela, hoje = dataLocal, backups }: Op
 
   if (pastaTela && existsSync(join(pastaTela, "index.html"))) {
     app.use(express.static(pastaTela));
+    app.use("/assets", (_req, res) => { res.status(404).end(); }); // arquivo de versão antiga
     app.get("/{*rota}", (_req: Request, res: Response) => { res.sendFile("index.html", { root: pastaTela }); });
   }
 

@@ -10,3 +10,5 @@ dados/
 .env
 test-results/
 playwright-report/
+*.zip
+*.exe

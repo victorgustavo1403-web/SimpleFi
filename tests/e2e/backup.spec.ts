@@ -20,7 +20,7 @@ test("faz backup, restaura e volta atrás", async ({ page }) => {
   const antes = unico("Antes"), depois = unico("Depois");
   const item = (nome: string) => page.locator(".lancamento", { hasText: nome });
   await lancar(page, antes);
-  await page.getByRole("button", { name: "Backup e exportação" }).click();
+  await page.getByRole("button", { name: "Dados e segurança" }).click();
   await expect(page.locator(".backups li", { hasText: "automático" })).toHaveCount(1);
   const manuais = page.locator(".backups li", { hasText: "manual" });
   const n = await manuais.count();
@@ -29,14 +29,14 @@ test("faz backup, restaura e volta atrás", async ({ page }) => {
   await page.getByRole("button", { name: "Fechar" }).click();
   await lancar(page, depois);
 
-  await page.getByRole("button", { name: "Backup e exportação" }).click();
+  await page.getByRole("button", { name: "Dados e segurança" }).click();
   await manuais.first().getByRole("button").click();
   await page.getByRole("button", { name: "Restaurar", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(item(depois)).toHaveCount(0);
   await expect(item(antes)).toBeVisible();
 
-  await page.getByRole("button", { name: "Backup e exportação" }).click();
+  await page.getByRole("button", { name: "Dados e segurança" }).click();
   await page.locator(".backups li", { hasText: "antes de restaurar" }).first().getByRole("button").click();
   await page.getByRole("button", { name: "Restaurar", exact: true }).click();
   await expect(item(depois)).toBeVisible();
@@ -45,7 +45,7 @@ test("faz backup, restaura e volta atrás", async ({ page }) => {
 test("baixa o CSV do mês", async ({ page }) => {
   const nome = unico("Planilha");
   await lancar(page, nome);
-  await page.getByRole("button", { name: "Backup e exportação" }).click();
+  await page.getByRole("button", { name: "Dados e segurança" }).click();
   const espera = page.waitForEvent("download");
   await page.getByRole("link", { name: "Baixar CSV" }).click();
   const arquivo = await espera;
@@ -57,7 +57,7 @@ for (const tema of ["claro", "escuro"]) {
   test(`backup acessível no tema ${tema}`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem("simplefi-tema", t), tema);
     await page.reload();
-    await page.getByRole("button", { name: "Backup e exportação" }).click();
+    await page.getByRole("button", { name: "Dados e segurança" }).click();
     await expect(page.locator(".backups li").first()).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.locator(".backups li").first().getByRole("button").click();

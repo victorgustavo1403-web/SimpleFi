@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { escolher } from "./escolher.ts";
 
 for (const tema of ["claro", "escuro"]) {
   test(`cria, confirma, ajusta, pula, pausa e encerra, acessível no tema ${tema}`, async ({ page }) => {
@@ -23,7 +24,7 @@ for (const tema of ["claro", "escuro"]) {
     await page.getByLabel("Valor (R$)").fill("30");
     await page.getByRole("radio", { name: "Lazer" }).check();
     await page.getByLabel("Descrição (opcional)").fill(nome);
-    await page.getByRole("combobox", { name: "Repetir" }).selectOption("mensal");
+    await escolher(page, "Repetir", "Todo mês");
     await expect(page.getByText(/Este já entra como lançamento/)).toBeVisible();
     await semFalhas();
     await page.getByRole("button", { name: "Salvar" }).click();

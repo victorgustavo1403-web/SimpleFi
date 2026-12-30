@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { escolher } from "./escolher.ts";
 
 const unico = (nome: string) => `${nome} ${Math.random().toString(36).slice(2, 8)}`;
 
@@ -15,17 +16,17 @@ for (const tema of ["claro", "escuro"]) {
     await page.getByRole("button", { name: "Novo cartão" }).click();
     await page.getByLabel("Nome").fill(cartao);
     await page.getByLabel("Limite (R$)").fill("1.000");
-    await page.getByRole("combobox", { name: "Fecha no dia" }).selectOption("10");
-    await page.getByRole("combobox", { name: "Vence no dia" }).selectOption("17");
-    await page.keyboard.press("Enter");
+    await escolher(page, "Fecha no dia", "10");
+    await escolher(page, "Vence no dia", "17");
+    await page.getByRole("button", { name: "Salvar" }).click();
     await expect(bloco).toBeVisible();
 
     await page.getByRole("button", { name: "Novo lançamento" }).click();
     await page.getByLabel("Valor (R$)").fill("100");
     await page.getByRole("radio", { name: "Moradia" }).check();
     await page.getByLabel("Descrição (opcional)").fill(nome);
-    await page.getByRole("combobox", { name: "Conta", exact: true }).selectOption({ label: cartao });
-    await page.getByRole("combobox", { name: "Parcelas" }).selectOption("3");
+    await escolher(page, "Conta", cartao);
+    await escolher(page, "Parcelas", "3x");
     await expect(page.getByText(/Primeira parcela de R\$\s33,34 e as outras 2 de R\$\s33,33/)).toBeVisible();
     await semFalhas();
     await page.getByRole("button", { name: "Salvar" }).click();

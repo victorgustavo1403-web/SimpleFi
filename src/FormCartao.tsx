@@ -1,7 +1,9 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Archive, ArchiveRestore } from "lucide-react";
+import { Rotulo } from "./Rotulo.tsx";
 import { Janela, useAcao } from "./Janela.tsx";
+import { Seletor } from "./Seletor.tsx";
 import { centavosParaCampo, lerValor } from "../shared/dinheiro.ts";
 import { esquemaCartao } from "../shared/tipos.ts";
 import type { Cartao, DadosCartao } from "../shared/tipos.ts";
@@ -14,7 +16,7 @@ interface Props {
   aoFechar: () => void;
 }
 
-const DIAS = Array.from({ length: 31 }, (_, i) => i + 1);
+const DIAS = Array.from({ length: 31 }, (_, i) => ({ valor: i + 1, rotulo: String(i + 1) }));
 
 export function FormCartao({ editando, aoSalvar, aoArquivar, aoReativar, aoFechar }: Props) {
   const [nome, setNome] = useState(editando?.nome ?? "");
@@ -39,27 +41,15 @@ export function FormCartao({ editando, aoSalvar, aoArquivar, aoReativar, aoFecha
     <Janela titulo={editando ? "Editar cartão" : "Novo cartão"} aoEnviar={enviar} aoFechar={aoFechar}>
       <label className="campo">
         <span>Nome</span>
-        <input autoFocus autoComplete="off" maxLength={40} value={nome} onChange={(e) => setNome(e.target.value)} />
+        <input data-foco autoComplete="off" maxLength={40} value={nome} onChange={(e) => setNome(e.target.value)} />
       </label>
       <label className="campo">
         <span>Limite (R$)</span>
         <input inputMode="decimal" autoComplete="off" placeholder="0,00" value={limite} onChange={(e) => setLimite(e.target.value)} />
       </label>
       <div className="form-metades">
-        <label className="campo">
-          <span>Fecha no dia</span>
-          <select value={fechamento} onChange={(e) => setFechamento(Number(e.target.value))}>
-            <option value={0}>Escolha</option>
-            {DIAS.map((d) => <option key={d} value={d}>{d}</option>)}
-          </select>
-        </label>
-        <label className="campo">
-          <span>Vence no dia</span>
-          <select value={vencimento} onChange={(e) => setVencimento(Number(e.target.value))}>
-            <option value={0}>Escolha</option>
-            {DIAS.map((d) => <option key={d} value={d}>{d}</option>)}
-          </select>
-        </label>
+        <Seletor rotulo="Fecha no dia" grade valor={fechamento} opcoes={DIAS} aoMudar={setFechamento} />
+        <Seletor rotulo="Vence no dia" grade valor={vencimento} opcoes={DIAS} aoMudar={setVencimento} />
       </div>
       <p className="form-nota">Compra feita no dia do fechamento entra na fatura seguinte.</p>
 
@@ -72,8 +62,8 @@ export function FormCartao({ editando, aoSalvar, aoArquivar, aoReativar, aoFecha
             {editando.arquivada ? <ArchiveRestore size={18} /> : <Archive size={18} />}
           </button>
         )}
-        <button type="button" className="botao contorno" onClick={aoFechar}>Cancelar</button>
-        <button type="submit" className="botao" disabled={ocupado}>Salvar</button>
+        <button type="button" className="botao contorno" onClick={aoFechar}><Rotulo acao="Cancelar" /></button>
+        <button type="submit" className="botao" disabled={ocupado}><Rotulo acao="Salvar" /></button>
       </div>
     </Janela>
   );

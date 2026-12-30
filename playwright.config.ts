@@ -7,6 +7,7 @@ const channel = process.env.PW_CHANNEL;
 export default defineConfig({
   testDir: "tests/e2e",
   workers: 1, // os testes dividem o mesmo banco temporário
+  timeout: 60_000, // a conferência de acessibilidade leva alguns segundos por tela
   retries: 0,
   // No GitHub, a falha aparece como anotação, sem precisar abrir o registro
   reporter: process.env.CI ? [["list"], ["github"]] : "list",

@@ -1,7 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Trash2 } from "lucide-react";
+import { Rotulo } from "./Rotulo.tsx";
+import type { Acao } from "./Rotulo.tsx";
+import type { Pendente } from "./fila.ts";
+import { Icone } from "./Icone.tsx";
 import { Janela, useAcao } from "./Janela.tsx";
+import { Seletor } from "./Seletor.tsx";
 import { centavosParaCampo, formatarCentavos, lerValor } from "../shared/dinheiro.ts";
 import { datasDaFatura, faturaDaCompra } from "../shared/cartao.ts";
 import { dataLocal, diaMes } from "../shared/datas.ts";
@@ -14,6 +19,7 @@ import type {
 
 export type Modo =
   | { tipo: "novo" }
+  | { tipo: "pendente"; pendente: Pendente }
   | { tipo: "editar"; lancamento: Lancamento }
   | { tipo: "confirmar"; previsto: Previsto }
   | { tipo: "recorrente"; recorrencia: Recorrencia };
@@ -28,17 +34,22 @@ interface Props {
   ultimaConta: string | null;
   dataInicial: string;
   modo: Modo;
+  /** Fica no aparelho até haver conexão: não dá para repetir */
+  semConexao?: boolean;
   /** Outras ações deste modo, como pular ou pausar */
-  acoes?: { rotulo: string; executar: () => Promise<void> }[];
+  acoes?: { rotulo: Acao; executar: () => Promise<void> }[];
   aoSalvar: (d: DadosLancamento, opcoes: Opcoes) => Promise<void>;
   aoExcluir: (escopo: Escopo) => Promise<void>;
   aoFechar: () => void;
 }
 
-export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataInicial, modo, acoes, aoSalvar, aoExcluir, aoFechar }: Props) {
+const emLista = (c: { id: string; nome: string }) => ({ valor: c.id, rotulo: c.nome });
+
+export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataInicial, modo, semConexao, acoes, aoSalvar, aoExcluir, aoFechar }: Props) {
   const editando = modo.tipo === "editar" ? modo.lancamento : null;
   const recorrencia = modo.tipo === "recorrente" ? modo.recorrencia : null;
-  const base: DadosLancamento | null = editando ?? recorrencia ?? (modo.tipo === "confirmar" ? modo.previsto : null);
+  const base: DadosLancamento | null = editando ?? recorrencia ?? (modo.tipo === "confirmar" ? modo.previsto : modo.tipo === "pendente" ? modo.pendente.dados : null);
+  const novo = modo.tipo === "novo" || modo.tipo === "pendente";
   const dataBase = recorrencia?.proxima ?? base?.data ?? dataInicial;
   // Contas arquivadas só aparecem se o lançamento em edição já estiver nelas
   const usadas = [editando?.contaId, editando?.tipo === "transferencia" ? editando.contaDestinoId : undefined];
@@ -55,26 +66,26 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
   const [data, setData] = useState(dataBase);
   const [frequencia, setFrequencia] = useState<Frequencia | "">(recorrencia?.frequencia ?? "");
   const [fim, setFim] = useState(recorrencia?.fim ?? "");
-  const [parcelas, setParcelas] = useState(1);
+  const [parcelas, setParcelas] = useState(modo.tipo === "pendente" ? modo.pendente.parcelas : 1);
   const [escopo, setEscopo] = useState<Escopo>("esta");
   const parcelado = Boolean(editando?.compraId); // parcela já lançada: data e cartão não mudam
   const { erro, setErro, ocupado, executar } = useAcao();
-  const tipos: [Tipo, string][] = [["saida", "Saída"], ["entrada", "Entrada"]];
+  const tipos: [Tipo, Acao][] = [["saida", "Saída"], ["entrada", "Entrada"]];
   if (opcoes.length > 1) tipos.push(["transferencia", "Transferência"]);
 
   const cartao = tipo === "saida" ? opcoesCartao.find((c) => c.id === contaId) : undefined;
   const mesmaCompra = editando?.fatura && editando.contaId === contaId && editando.data === data;
   const vence = cartao && data
     ? datasDaFatura(mesmaCompra ? editando.fatura! : faturaDaCompra(data, cartao.fechamento), cartao).vence : "";
-  const podeParcelar = cartao && modo.tipo === "novo" && !frequencia;
+  const podeParcelar = cartao && novo && !frequencia;
   const quantas = podeParcelar ? parcelas : 1;
   const total = lerValor(valor) ?? 0;
   const divisao = quantas > 1 && total >= quantas ? dividirParcelas(total, quantas) : null;
 
-  function trocarTipo(novo: Tipo) {
-    setTipo(novo);
+  function trocarTipo(outro: Tipo) {
+    setTipo(outro);
     setCategoriaId("");
-    if (novo !== "saida" && cartao) setContaId(ativas[0]?.id ?? ""); // cartão só recebe compras
+    if (outro !== "saida" && cartao) setContaId(ativas[0]?.id ?? ""); // cartão só recebe compras
   }
 
   function enviar(e: FormEvent) {
@@ -96,14 +107,14 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
   }
 
   const titulo = parcelado ? `Editar parcela ${editando!.parcela}/${editando!.parcelas}`
-    : { novo: "Novo lançamento", editar: "Editar lançamento", confirmar: "Confirmar previsto", recorrente: "Editar recorrente" }[modo.tipo];
+    : { novo: "Novo lançamento", pendente: "Lançamento a enviar", editar: "Editar lançamento", confirmar: "Confirmar previsto", recorrente: "Editar recorrente" }[modo.tipo];
 
   return (
     <Janela titulo={titulo} aoEnviar={enviar} aoFechar={aoFechar}>
         {parcelado && editando!.parcela! < editando!.parcelas! && (
           <div className="segmentos" role="group" aria-label="O que alterar">
             {([["esta", "Só esta parcela"], ["proximas", "Esta e as próximas"]] as const).map(([v, r]) => (
-              <button key={v} type="button" aria-pressed={escopo === v} onClick={() => setEscopo(v)}>{r}</button>
+              <button key={v} type="button" aria-pressed={escopo === v} onClick={() => setEscopo(v)}><Rotulo acao={r} /></button>
             ))}
           </div>
         )}
@@ -111,25 +122,25 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
           {tipos.map(([t, rotulo]) => (
             <button key={t} type="button" aria-pressed={tipo === t}
               onClick={() => { if (t !== tipo) trocarTipo(t); }}>
-              {rotulo}
+              <Rotulo acao={rotulo} />
             </button>
           ))}
         </div>}
 
         <label className="campo campo-valor">
           <span>{parcelado ? "Valor da parcela (R$)" : quantas > 1 ? "Valor total (R$)" : "Valor (R$)"}</span>
-          <input autoFocus inputMode="decimal" autoComplete="off" placeholder="0,00" value={valor}
+          <input data-foco inputMode="decimal" autoComplete="off" placeholder="0,00" value={valor}
             onChange={(e) => setValor(e.target.value)} />
         </label>
 
         {tipo !== "transferencia" && <fieldset className="campo">
           <legend>Categoria</legend>
           <div className="opcoes">
-            {categorias.filter((c) => c.tipo === tipo).map((c) => (
+            {categorias.filter((c) => c.tipo === tipo && (!c.arquivada || (base?.tipo === tipo && base.categoriaId === c.id))).map((c) => (
               <label key={c.id} className="opcao">
                 <input type="radio" name="categoria" value={c.id} checked={categoriaId === c.id}
                   onChange={() => setCategoriaId(c.id)} />
-                <i style={{ background: c.cor }} />{c.nome}
+                <Icone categoria={c} />{c.nome}
               </label>
             ))}
           </div>
@@ -148,37 +159,17 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
 
         {(opcoes.length > 1 || (tipo === "saida" && opcoesCartao.length > 0)) && (
           <div className={tipo === "transferencia" ? "form-metades" : undefined}>
-            <label className="campo">
-              <span>{tipo === "transferencia" ? "De" : "Conta"}</span>
-              <select disabled={parcelado} value={contaId} onChange={(e) => setContaId(e.target.value)}>
-                {opcoes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                {tipo === "saida" && opcoesCartao.length > 0 && (
-                  <optgroup label="Cartões de crédito">
-                    {opcoesCartao.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                  </optgroup>
-                )}
-              </select>
-            </label>
+            <Seletor rotulo={tipo === "transferencia" ? "De" : "Conta"} desabilitado={parcelado} valor={contaId} opcoes={opcoes.map(emLista)}
+              grupo={tipo === "saida" ? { titulo: "Cartões de crédito", opcoes: opcoesCartao.map(emLista) } : undefined} aoMudar={setContaId} />
             {tipo === "transferencia" && (
-              <label className="campo">
-                <span>Para</span>
-                <select value={contaDestinoId} onChange={(e) => setContaDestinoId(e.target.value)}>
-                  <option value="">Escolha</option>
-                  {opcoes.map((c) => <option key={c.id} value={c.id} disabled={c.id === contaId}>{c.nome}</option>)}
-                </select>
-              </label>
+              <Seletor rotulo="Para" valor={contaDestinoId} opcoes={opcoes.filter((c) => c.id !== contaId).map(emLista)} aoMudar={setContaDestinoId} />
             )}
           </div>
         )}
 
         {podeParcelar && (
-          <label className="campo">
-            <span>Parcelas</span>
-            <select value={parcelas} onChange={(e) => setParcelas(Number(e.target.value))}>
-              <option value={1}>À vista</option>
-              {Array.from({ length: MAX_PARCELAS - 1 }, (_, i) => <option key={i} value={i + 2}>{i + 2}x</option>)}
-            </select>
-          </label>
+          <Seletor rotulo="Parcelas" valor={parcelas} aoMudar={setParcelas}
+            opcoes={Array.from({ length: MAX_PARCELAS }, (_, i) => ({ valor: i + 1, rotulo: i ? `${i + 1}x` : "À vista" }))} />
         )}
         {divisao && (
           <p className="form-nota">
@@ -187,15 +178,13 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
               : `Primeira parcela de ${formatarCentavos(divisao[0]!)} e ${quantas === 2 ? "a segunda" : `as outras ${quantas - 1}`} de ${formatarCentavos(divisao[1]!)}.`}
           </p>
         )}
-        {(recorrencia || (modo.tipo === "novo" && quantas === 1)) && (
+        {(recorrencia || (modo.tipo === "novo" && !semConexao && quantas === 1)) && (
           <div className={frequencia ? "form-metades" : undefined}>
-            <label className="campo">
-              <span>Repetir</span>
-              <select value={frequencia} onChange={(e) => setFrequencia(e.target.value as Frequencia | "")}>
-                {!recorrencia && <option value="">Não repetir</option>}
-                {Object.entries(FREQUENCIAS).map(([v, r]) => <option key={v} value={v}>{r}</option>)}
-              </select>
-            </label>
+            <Seletor<Frequencia | ""> rotulo="Repetir" valor={frequencia} aoMudar={setFrequencia}
+              opcoes={[
+                ...(recorrencia ? [] : [{ valor: "" as const, rotulo: "Não repetir" }]),
+                ...(Object.entries(FREQUENCIAS) as [Frequencia, string][]).map(([v, r]) => ({ valor: v, rotulo: r })),
+              ]} />
             {frequencia && (
               <label className="campo">
                 <span>Até (opcional)</span>
@@ -214,22 +203,24 @@ export function FormLancamento({ categorias, contas, cartoes, ultimaConta, dataI
         {vence && !recorrencia && <p className="form-nota">{quantas > 1 ? "A primeira entra" : "Entra"} na fatura que vence em {diaMes(vence)}.</p>}
         {parcelado && <p className="form-nota">Para mudar a data ou o cartão, exclua as parcelas e lance a compra de novo.</p>}
 
+        {semConexao && <p className="form-nota">Fica guardado neste aparelho e é enviado quando o computador responder.</p>}
+
         {erro && <p className="erro" role="alert">{erro}</p>}
 
         {acoes && (
           <div className="form-extras">
             {acoes.map((a) => (
-              <button key={a.rotulo} type="button" className="link" disabled={ocupado} onClick={() => void executar(a.executar)}>{a.rotulo}</button>
+              <button key={a.rotulo} type="button" className="link" disabled={ocupado} onClick={() => void executar(a.executar)}><Rotulo acao={a.rotulo} /></button>
             ))}
           </div>
         )}
         <div className="form-acoes">
-          {editando && (
+          {(editando || modo.tipo === "pendente") && (
             <button type="button" className="botao-icone perigo" disabled={ocupado} aria-label={!parcelado ? "Excluir lançamento" : escopo === "esta" ? "Excluir só esta parcela" : "Excluir esta e as próximas parcelas"}
               onClick={() => void executar(() => aoExcluir(escopo))}><Trash2 size={18} /></button>
           )}
-          <button type="button" className="botao contorno" onClick={aoFechar}>Cancelar</button>
-          <button type="submit" className="botao" disabled={ocupado}>{modo.tipo === "confirmar" ? "Confirmar" : "Salvar"}</button>
+          <button type="button" className="botao contorno" onClick={aoFechar}><Rotulo acao="Cancelar" /></button>
+          <button type="submit" className="botao" disabled={ocupado}><Rotulo acao={modo.tipo === "confirmar" ? "Confirmar" : "Salvar"} /></button>
         </div>
     </Janela>
   );

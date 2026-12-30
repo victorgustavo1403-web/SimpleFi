@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { escolher } from "./escolher.ts";
 import type { Page } from "@playwright/test";
 
 const unico = (nome: string) => `${nome} ${Math.random().toString(36).slice(2, 8)}`;
@@ -17,8 +18,8 @@ async function transferir(page: Page, valor: string, de: string, para: string) {
   await page.getByRole("button", { name: "Novo lançamento" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Transferência" }).click();
   await page.getByLabel("Valor (R$)").fill(valor);
-  await page.getByRole("combobox", { name: "De", exact: true }).selectOption({ label: de });
-  await page.getByRole("combobox", { name: "Para", exact: true }).selectOption({ label: para });
+  await escolher(page, "De", de);
+  await escolher(page, "Para", para);
   await page.getByRole("button", { name: "Salvar" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 }
@@ -60,12 +61,12 @@ test("lembra a última conta usada", async ({ page }) => {
   await page.getByRole("button", { name: "Novo lançamento" }).click();
   await page.getByLabel("Valor (R$)").fill("5");
   await page.getByRole("radio", { name: "Lazer" }).check();
-  await page.getByRole("combobox", { name: "Conta", exact: true }).selectOption({ label: nome });
+  await escolher(page, "Conta", nome);
   await page.getByRole("button", { name: "Salvar" }).click();
   await expect(conta(page, nome)).toContainText("45,00");
   await page.reload();
   await page.getByRole("button", { name: "Novo lançamento" }).click();
-  await expect(page.getByRole("combobox", { name: "Conta", exact: true }).locator("option:checked")).toHaveText(nome);
+  await expect(page.getByRole("combobox", { name: "Conta", exact: true })).toHaveText(nome);
 });
 
 for (const tema of ["claro", "escuro"]) {

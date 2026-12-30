@@ -110,6 +110,27 @@ const MIGRACOES: ((db: Banco) => void)[] = [
         WHERE recorrencia_id IS NOT NULL AND excluido_em IS NULL;
     `);
   },
+  // Categoria arquivada sai dos formulários, mas continua aparecendo nos lançamentos antigos.
+  (db) => {
+    db.exec(`
+      ALTER TABLE categorias ADD COLUMN arquivado_em TEXT;
+      ALTER TABLE categorias ADD COLUMN icone TEXT NOT NULL DEFAULT 'etiqueta';
+    `);
+    const usar = db.prepare("UPDATE categorias SET icone = ? WHERE nome = ?");
+    for (const [nome, icone] of [
+      ["Mercado", "mercado"], ["Alimentação", "alimentacao"], ["Transporte", "carro"], ["Moradia", "casa"], ["Contas da casa", "conta"],
+      ["Saúde", "saude"], ["Lazer", "lazer"], ["Estudos", "estudos"], ["Salário", "trabalho"], ["Renda extra", "moedas"],
+    ]) usar.run(icone, nome);
+  },
+  // Limite mensal da categoria, e de qual linha do extrato veio cada lançamento importado.
+  (db) => {
+    db.exec(`
+      ALTER TABLE categorias ADD COLUMN limite INTEGER;
+      ALTER TABLE lancamentos ADD COLUMN chave_importacao TEXT;
+      ALTER TABLE lancamentos ADD COLUMN lote_importacao TEXT;
+      CREATE INDEX lancamentos_importacao ON lancamentos(lote_importacao) WHERE lote_importacao IS NOT NULL;
+    `);
+  },
 ];
 
 /** `versao` só é usada nos testes, para criar um banco antigo. */

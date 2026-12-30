@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { escolher } from "./escolher.ts";
 import type { Page } from "@playwright/test";
 import { dataLocal } from "../../shared/datas.ts";
 
@@ -15,9 +16,9 @@ async function criar(page: Page, conta: string, cartao: string) {
   await page.getByRole("button", { name: "Novo cartão" }).click();
   await page.getByLabel("Nome").fill(cartao);
   await page.getByLabel("Limite (R$)").fill("1.000");
-  await page.getByRole("combobox", { name: "Fecha no dia" }).selectOption("10");
-  await page.getByRole("combobox", { name: "Vence no dia" }).selectOption("17");
-  await page.keyboard.press("Enter");
+  await escolher(page, "Fecha no dia", "10");
+  await escolher(page, "Vence no dia", "17");
+  await page.getByRole("button", { name: "Salvar" }).click();
   await expect(bloco(page, cartao)).toContainText("Fatura aberta");
 }
 
@@ -25,7 +26,7 @@ async function comprar(page: Page, cartao: string, valor: string, data?: string)
   await page.getByRole("button", { name: "Novo lançamento" }).click();
   await page.getByLabel("Valor (R$)").fill(valor);
   await page.getByRole("radio", { name: "Mercado" }).check();
-  await page.getByRole("combobox", { name: "Conta", exact: true }).selectOption({ label: cartao });
+  await escolher(page, "Conta", cartao);
   if (data) await page.getByLabel("Data").fill(data);
   await expect(page.getByText(/Entra na fatura que vence em/)).toBeVisible();
   await page.getByRole("button", { name: "Salvar" }).click();
@@ -45,7 +46,7 @@ test("compra no cartão, paga a fatura e as saídas não mudam", async ({ page }
 
   await bloco(page, cartao).click();
   await page.getByRole("button", { name: "Antecipar pagamento" }).click();
-  await page.getByRole("combobox", { name: "Pagar com" }).selectOption({ label: conta });
+  await escolher(page, "Pagar com", conta);
   await page.getByRole("button", { name: "Pagar fatura" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
   await expect(bloco(page, conta)).toContainText("400,00");
@@ -66,7 +67,7 @@ test("mostra e paga a fatura fechada", async ({ page }) => {
   await comprar(page, cartao, "80", dataLocal(passado));
   await expect(bloco(page, cartao)).toContainText("Fatura fechada");
   await bloco(page, cartao).click();
-  await page.getByRole("combobox", { name: "Pagar com" }).selectOption({ label: conta });
+  await escolher(page, "Pagar com", conta);
   await page.getByRole("button", { name: "Pagar fatura" }).click();
   await expect(bloco(page, conta)).toContainText("420,00");
   await expect(bloco(page, cartao)).toContainText("Fatura aberta");

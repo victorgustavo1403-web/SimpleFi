@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Archive, ArchiveRestore } from "lucide-react";
+import { Rotulo } from "./Rotulo.tsx";
 import { Janela, useAcao } from "./Janela.tsx";
 import { centavosParaCampo, lerSaldo } from "../shared/dinheiro.ts";
 import { esquemaConta } from "../shared/tipos.ts";
@@ -33,7 +34,7 @@ export function FormConta({ editando, aoSalvar, aoArquivar, aoReativar, aoFechar
     <Janela titulo={editando ? "Editar conta" : "Nova conta"} aoEnviar={enviar} aoFechar={aoFechar}>
       <label className="campo">
         <span>Nome</span>
-        <input autoFocus autoComplete="off" maxLength={40} placeholder="Banco, carteira, poupança" value={nome}
+        <input data-foco autoComplete="off" maxLength={40} placeholder="Banco, carteira, poupança" value={nome}
           onChange={(e) => setNome(e.target.value)} />
       </label>
       <label className="campo">
@@ -52,8 +53,8 @@ export function FormConta({ editando, aoSalvar, aoArquivar, aoReativar, aoFechar
             {editando.arquivada ? <ArchiveRestore size={18} /> : <Archive size={18} />}
           </button>
         )}
-        <button type="button" className="botao contorno" onClick={aoFechar}>Cancelar</button>
-        <button type="submit" className="botao" disabled={ocupado}>Salvar</button>
+        <button type="button" className="botao contorno" onClick={aoFechar}><Rotulo acao="Cancelar" /></button>
+        <button type="submit" className="botao" disabled={ocupado}><Rotulo acao="Salvar" /></button>
       </div>
     </Janela>
   );

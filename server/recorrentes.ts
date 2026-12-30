@@ -169,6 +169,7 @@ export function recorrentes(app: Express, { db, hoje, validar, lancar }: Depende
 
   return {
     previstos,
+    usaCategoria: (id: string) => listar().some((r) => r.tipo !== "transferencia" && r.categoriaId === id),
     usaConta: (id: string) => listar().some((r) => r.contaId === id || (r.tipo === "transferencia" && r.contaDestinoId === id)),
   };
 }

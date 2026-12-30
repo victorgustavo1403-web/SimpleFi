@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
+import { Icone } from "./Icone.tsx";
 import { Janela, useAcao } from "./Janela.tsx";
 import { formatarCentavos } from "../shared/dinheiro.ts";
 import { FREQUENCIAS } from "../shared/recorrencia.ts";
@@ -26,7 +27,7 @@ export function JanelaRecorrentes({ categorias, aoAbrir, aoFechar }: Props) {
           return (
             <li key={r.id}>
               <button type="button" className="lancamento" onClick={() => aoAbrir(r)}>
-                <i style={{ background: c?.cor ?? "var(--suave)" }} />
+                <Icone categoria={c} />
                 <span className="lancamento-texto"><b>{r.descricao || (c?.nome ?? "Transferência")}</b><small>{FREQUENCIAS[r.frequencia]}, {situacao}</small></span>
                 <span className={`lancamento-valor ${r.tipo}`}>{formatarCentavos(r.valor)}</span>
               </button>

@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { deslizar } from "./movimento.ts";
+import { Rotulo } from "./Rotulo.tsx";
 import { api } from "./api.ts";
+import { Icone } from "./Icone.tsx";
 import { Janela, useAcao } from "./Janela.tsx";
+import { Seletor } from "./Seletor.tsx";
 import { restante } from "../shared/cartao.ts";
 import { dataLocal, diaMes, nomeDoMes } from "../shared/datas.ts";
 import { centavosParaCampo, formatarCentavos, lerValor } from "../shared/dinheiro.ts";
@@ -34,7 +38,8 @@ export function JanelaFatura({
 }: Props) {
   const hoje = dataLocal();
   const [fatura, setFatura] = useState<FaturaDetalhada | null>(null);
-  const [antecipar, setAntecipar] = useState(false);
+  /** Mês da fatura que se quer pagar antes de fechar */
+  const [antecipar, setAntecipar] = useState("");
   const [valor, setValor] = useState("");
   const [contaId, setContaId] = useState(contas[0]?.id ?? "");
   const [data, setData] = useState(hoje);
@@ -43,7 +48,7 @@ export function JanelaFatura({
   useEffect(() => {
     let atual = true;
     api.fatura(cartao.id, mes)
-      .then((f) => { if (atual) { setFatura(f); setValor(centavosParaCampo(restante(f))); } })
+      .then((f) => { if (atual) { setErro(""); setFatura(f); setValor(centavosParaCampo(restante(f))); } })
       .catch((e: Error) => { if (atual) setErro(e.message); });
     return () => { atual = false; };
   }, [cartao.id, mes, setErro]);
@@ -52,7 +57,9 @@ export function JanelaFatura({
   const anterior = cartao.faturas[posicao - 1];
   const proxima = cartao.faturas[posicao + 1];
   const falta = fatura ? restante(fatura) : 0;
-  const pagando = falta > 0 && (fatura?.status === "fechada" || antecipar);
+  // Ao trocar de mês, a fatura antiga continua na tela, sem aceitar cliques, até a nova chegar
+  const certa = fatura?.mes === mes;
+  const pagando = certa && falta > 0 && (fatura?.status === "fechada" || antecipar === mes);
 
   function enviar(e: FormEvent) {
     e.preventDefault();
@@ -69,13 +76,13 @@ export function JanelaFatura({
       <div className="fatura-topo">
         <button type="button" className="botao-icone" aria-label="Fatura anterior" disabled={!anterior}
           onClick={() => anterior && aoMudarMes(anterior.mes)}><ChevronLeft size={18} /></button>
-        <h3>{fatura ? nomeDoMes(fatura.vence.slice(0, 7)) : "Carregando"}</h3>
+        <h3 key={fatura?.mes}>{fatura ? nomeDoMes(fatura.vence.slice(0, 7)) : "Carregando"}</h3>
         <button type="button" className="botao-icone" aria-label="Próxima fatura" disabled={!proxima}
           onClick={() => proxima && aoMudarMes(proxima.mes)}><ChevronRight size={18} /></button>
       </div>
 
       {fatura && (
-        <div className="form fatura" style={{ padding: 0 }}>
+        <div key={fatura.mes} className="form fatura" style={{ padding: 0 }} inert={!certa}>
           <div className="fatura-valor">
             <small>{situacao(fatura, hoje)}</small>
             <strong>{formatarCentavos(fatura.total)}</strong>
@@ -85,17 +92,12 @@ export function JanelaFatura({
             <small>Limite disponível: {formatarCentavos(cartao.disponivel)} de {formatarCentavos(cartao.limite)}</small>
           </div>
 
-          {falta > 0 && !pagando && (
-            <button type="button" className="link" onClick={() => setAntecipar(true)}>Antecipar pagamento</button>
+          {certa && falta > 0 && !pagando && (
+            <button type="button" className="link" onClick={() => setAntecipar(mes)}><Rotulo acao="Antecipar pagamento" /></button>
           )}
           {pagando && (
             <div className="fatura-pagar" role="group" aria-label="Pagar fatura">
-              <label className="campo">
-                <span>Pagar com</span>
-                <select value={contaId} onChange={(e) => setContaId(e.target.value)}>
-                  {contas.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
-                </select>
-              </label>
+              <Seletor rotulo="Pagar com" valor={contaId} opcoes={contas.map((c) => ({ valor: c.id, rotulo: c.nome }))} aoMudar={setContaId} />
               <div className="form-metades">
                 <label className="campo">
                   <span>Valor (R$)</span>
@@ -106,20 +108,20 @@ export function JanelaFatura({
                   <input type="date" max={hoje} value={data} onChange={(e) => setData(e.target.value)} />
                 </label>
               </div>
-              <button type="submit" className="botao" disabled={ocupado}>Pagar fatura</button>
+              <button type="submit" className="botao" disabled={ocupado}><Rotulo acao="Pagar fatura" /></button>
             </div>
           )}
 
           <div>
             <h4>Compras</h4>
             {fatura.compras.length === 0 && <p className="form-nota">Nenhuma compra nesta fatura.</p>}
-            <ul>
+            <ul ref={deslizar}>
               {fatura.compras.map((l) => {
                 const c = l.tipo === "transferencia" ? undefined : categorias.get(l.categoriaId);
                 return (
                   <li key={l.id}>
                     <button type="button" className="lancamento" onClick={() => aoAbrirCompra(l)}>
-                      <i style={{ background: c?.cor }} />
+                      <Icone categoria={c} />
                       <span className="lancamento-texto"><b>{l.descricao || c?.nome}{l.parcela && <em className="parcela">{l.parcela}/{l.parcelas}</em>}</b><small>{diaMes(l.data)}{l.descricao && ` · ${c?.nome}`}</small></span>
                       <span className="lancamento-valor">{formatarCentavos(l.valor)}</span>
                     </button>
@@ -132,7 +134,7 @@ export function JanelaFatura({
           {fatura.pagamentos.length > 0 && (
             <div>
               <h4>Pagamentos</h4>
-              <ul>
+              <ul ref={deslizar}>
                 {fatura.pagamentos.map((l) => (
                   <li key={l.id} className="fatura-pagamento">
                     <span>{diaMes(l.data)}</span>
@@ -149,7 +151,7 @@ export function JanelaFatura({
 
       {erro && <p className="erro" role="alert">{erro}</p>}
       <div className="form-acoes">
-        <button type="button" className="botao contorno" onClick={aoEditarCartao}>Editar cartão</button>
+        <button type="button" className="botao contorno" onClick={aoEditarCartao}><Rotulo acao="Editar cartão" /></button>
       </div>
     </Janela>
   );

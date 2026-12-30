@@ -1,29 +1,54 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, Database, Moon, Plus, Repeat, Scale, Search, Sun, Wallet } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowDownLeft, ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Database, Moon, Plus, Repeat, Scale, Sun, Wallet } from "lucide-react";
+import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { api } from "./api.ts";
+import { flushSync } from "react-dom";
+import { deslizar, despedir, dissolver } from "./movimento.ts";
+import { api, FalhaDeRede } from "./api.ts";
+import { enviarFila, fila, listas, usePendentes } from "./fila.ts";
+import { Escultura, iluminar } from "./Cenario.tsx";
 import { FormCartao } from "./FormCartao.tsx";
 import { FormConta } from "./FormConta.tsx";
 import { FormLancamento } from "./FormLancamento.tsx";
 import type { Modo, Opcoes } from "./FormLancamento.tsx";
+import { Icone, pintar } from "./Icone.tsx";
+import { Rotulo } from "./Rotulo.tsx";
+import type { Acao } from "./Rotulo.tsx";
+import { JanelaCategorias } from "./JanelaCategorias.tsx";
 import { JanelaDados } from "./JanelaDados.tsx";
 import { JanelaFatura } from "./JanelaFatura.tsx";
+import { JanelaGraficos } from "./JanelaGraficos.tsx";
+import { JanelaImportar } from "./JanelaImportar.tsx";
+import { ListaLancamentos } from "./ListaLancamentos.tsx";
+import { Pendentes } from "./Pendentes.tsx";
 import { JanelaRecorrentes } from "./JanelaRecorrentes.tsx";
+import { Logo, Nome } from "./Logo.tsx";
 import { restante } from "../shared/cartao.ts";
-import { dataLocal, diaMes, nomeDoMes, rotuloDoDia, somarMeses } from "../shared/datas.ts";
+import { dataLocal, diaMes, nomeDoMes, somarMeses } from "../shared/datas.ts";
 import { formatarCentavos } from "../shared/dinheiro.ts";
-import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lancamento, Mes, Previsto, Tipo } from "../shared/tipos.ts";
+import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lancamento, Mes, Previsto } from "../shared/tipos.ts";
 
-const semAcento = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+/** A partir de quanto do limite o app avisa */
+const PERTO = 0.8;
 
 function Indicador({ rotulo, valor, Icone, base }: { rotulo: string; valor: number; Icone: LucideIcon; base: string }) {
   return (
     <section className="cartao indicador" aria-label={rotulo}>
       <h2><span className="indicador-icone"><Icone size={15} /></span>{rotulo}</h2>
-      <strong>{formatarCentavos(valor)}</strong>
+      <strong key={valor}>{formatarCentavos(valor)}</strong>
       <small>{base}</small>
     </section>
   );
+}
+
+/** Mensagem curta no rodapé, que também some com suavidade */
+function Aviso({ children }: { children: ReactNode }) {
+  const caixa = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const area = caixa.current!.parentElement!;
+    return () => despedir(area);
+  }, []);
+  return <div ref={caixa} className="aviso">{children}</div>;
 }
 
 /** Lembra a conta do último lançamento neste aparelho */
@@ -38,7 +63,7 @@ function CartaoResumo({ cartao, hoje, aoAbrir }: { cartao: Cartao; hoje: string;
   const vencida = f.status === "fechada" && f.vence < hoje;
   return (
     <button className="conta" title="Ver fatura" onClick={() => aoAbrir(f.mes)}>
-      <span>{cartao.nome}</span>
+      <span><Rotulo acao="Cartão">{cartao.nome}</Rotulo></span>
       <b>{formatarCentavos(restante(f))}</b>
       <small className={vencida ? "vencida" : undefined}>
         {f.status === "aberta" ? `Fatura aberta, fecha ${diaMes(f.fecha)}` : `Fatura fechada, ${vencida ? "venceu" : "vence"} ${diaMes(f.vence)}`}
@@ -63,18 +88,20 @@ export function App() {
   const [cartoes, setCartoes] = useState<Cartao[]>([]);
   const [form, setForm] = useState<Modo | null>(null);
   const [recorrentesAbertos, setRecorrentesAbertos] = useState(false);
+  const [graficosAbertos, setGraficosAbertos] = useState(false);
+  const [categoriasAbertas, setCategoriasAbertas] = useState(false);
   const [confirmando, setConfirmando] = useState(false);
   const [formConta, setFormConta] = useState<{ editando: Conta | null } | null>(null);
   const [formCartao, setFormCartao] = useState<{ editando: Cartao | null } | null>(null);
   const [fatura, setFatura] = useState<{ cartaoId: string; mes: string } | null>(null);
   const [dadosAbertos, setDadosAbertos] = useState(false);
+  const [importando, setImportando] = useState(false);
   const [aviso, setAviso] = useState<{ texto: string; desfazer?: () => Promise<string> } | null>(null);
   const [erro, setErro] = useState("");
-  const [busca, setBusca] = useState("");
-  const [filtroTipo, setFiltroTipo] = useState<"todos" | Tipo>("todos");
   const [filtroCategoria, setFiltroCategoria] = useState("");
   const [tema, setTema] = useState(document.documentElement.dataset.tema ?? "claro");
   const pedido = useRef(0);
+  const pendentes = usePendentes();
 
   const carregar = useCallback(async (qual: string) => {
     const n = ++pedido.current; // descarta resposta de um mês que já não está na tela
@@ -104,6 +131,27 @@ export function App() {
     return () => document.removeEventListener("visibilitychange", aoVoltar);
   }, [carregar, mes]);
 
+  // Guarda os nomes para lançar mesmo sem conexão
+  useEffect(() => { if (categorias.length && contas.length) listas.guardar({ categorias, contas, cartoes }); }, [categorias, contas, cartoes]);
+
+  /** Envia o que ficou esperando no aparelho */
+  const enviar = useCallback(async () => {
+    const n = await enviarFila();
+    if (!n) return;
+    setAviso({ texto: n === 1 ? "1 lançamento enviado" : `${n} lançamentos enviados` });
+    await carregar(mes);
+  }, [carregar, mes]);
+  const esperando = pendentes.some((p) => !p.erro);
+  useEffect(() => {
+    if (!esperando) return;
+    const tentar = () => { if (document.visibilityState === "visible") void enviar(); };
+    tentar();
+    const t = setInterval(tentar, 15_000);
+    window.addEventListener("online", tentar);
+    document.addEventListener("visibilitychange", tentar);
+    return () => { clearInterval(t); window.removeEventListener("online", tentar); document.removeEventListener("visibilitychange", tentar); };
+  }, [esperando, enviar]);
+
   useEffect(() => {
     if (!aviso) return;
     const t = setTimeout(() => setAviso(null), aviso.desfazer ? 8000 : 3000);
@@ -112,9 +160,8 @@ export function App() {
 
   function trocarTema() {
     const novo = tema === "escuro" ? "claro" : "escuro";
-    document.documentElement.dataset.tema = novo;
+    dissolver(() => { document.documentElement.dataset.tema = novo; flushSync(() => setTema(novo)); });
     try { localStorage.setItem("simplefi-tema", novo); } catch { /* sem armazenamento: vale só agora */ }
-    setTema(novo);
   }
 
   function mudarMes(novo: string) {
@@ -135,13 +182,33 @@ export function App() {
       texto = !form.lancamento.compraId ? "Lançamento atualizado" : escopo === "esta" ? "Parcela atualizada" : "Parcelas atualizadas";
     } else {
       if (repeticao) await api.criarRecorrente({ ...d, ...repeticao });
-      else await api.criar(d, parcelas);
+      else {
+        const id = crypto.randomUUID();
+        try { await api.criar(d, parcelas, id); } catch (e) {
+          if (!(e instanceof FalhaDeRede)) throw e;
+          fila.guardar({ id, dados: d, parcelas }); // com o mesmo id: se já tiver chegado, não repete
+          setForm(null);
+          return setAviso({ texto: "Sem conexão. Guardado neste aparelho para enviar depois." });
+        }
+      }
       if (d.tipo !== "transferencia") ultimaConta.guardar(d.contaId);
       texto = repeticao ? "Repetição criada" : parcelas > 1 ? `Compra lançada em ${parcelas} parcelas` : "Lançamento salvo";
     }
+    texto = await comLimite(texto, d);
     setForm(null);
     setAviso({ texto });
     await irPara(d);
+  }
+
+  /** Acrescenta ao aviso quando a categoria chega perto do limite do mês ou passa dele. */
+  async function comLimite(texto: string, d: DadosLancamento): Promise<string> {
+    const c = d.tipo === "saida" ? porId.get(d.categoriaId) : undefined;
+    if (!c?.limite) return texto;
+    const m = await api.mes(d.data.slice(0, 7)).catch(() => null);
+    const gasto = m?.lancamentos.reduce((s, l) => s + (l.tipo === "saida" && l.categoriaId === c.id ? l.valor : 0), 0) ?? 0;
+    if (gasto > c.limite) return `${texto}. ${c.nome} passou ${formatarCentavos(gasto - c.limite)} do limite do mês`;
+    if (gasto >= c.limite * PERTO) return `${texto}. ${c.nome} já usou ${Math.floor((gasto / c.limite) * 100)}% do limite do mês`;
+    return texto;
   }
 
   /** Mostra o mês em que o lançamento ficou. */
@@ -160,7 +227,7 @@ export function App() {
   async function confirmar(p: Previsto, d: DadosLancamento) {
     const l = await api.confirmarPrevisto(p.recorrenciaId, p.data, d);
     setForm(null);
-    setAviso({ texto: "Lançamento confirmado", desfazer: async () => { await api.excluir(l.id); return "Voltou a ser previsto"; } });
+    setAviso({ texto: await comLimite("Lançamento confirmado", d), desfazer: async () => { await api.excluir(l.id); return "Voltou a ser previsto"; } });
     await irPara(d);
   }
 
@@ -169,7 +236,7 @@ export function App() {
     setConfirmando(true);
     try {
       await api.confirmarPrevisto(p.recorrenciaId, p.data, p)
-        .then((l) => concluir("Lançamento confirmado", async () => { await api.excluir(l.id); return "Voltou a ser previsto"; }));
+        .then(async (l) => concluir(await comLimite("Lançamento confirmado", p), async () => { await api.excluir(l.id); return "Voltou a ser previsto"; }));
     } catch (e) {
       setAviso({ texto: (e as Error).message });
       await carregar(mes);
@@ -178,7 +245,7 @@ export function App() {
   }
 
   /** Ações extras do formulário, conforme o que está aberto */
-  function acoesDoForm() {
+  function acoesDoForm(): { rotulo: Acao; executar: () => Promise<void> }[] | undefined {
     if (form?.tipo === "confirmar") {
       const { recorrenciaId: id, data } = form.previsto;
       return [{
@@ -222,10 +289,10 @@ export function App() {
   }
 
   /** Pagamento de fatura abre a fatura; o resto abre o formulário. */
-  function abrirLancamento(l: Lancamento) {
+  const abrirLancamento = useCallback((l: Lancamento) => {
     if (l.tipo === "transferencia" && l.fatura) setFatura({ cartaoId: l.contaDestinoId, mes: l.fatura });
     else setForm({ tipo: "editar", lancamento: l });
-  }
+  }, []);
 
   async function concluirConta(acao: Promise<unknown>, texto: string) {
     await acao;
@@ -255,25 +322,8 @@ export function App() {
     for (const l of lancamentos) if (l.tipo === "saida") soma.set(l.categoriaId, (soma.get(l.categoriaId) ?? 0) + l.valor);
     return [...soma].sort((a, b) => b[1] - a[1]);
   }, [lancamentos]);
-
-  const dias = useMemo(() => {
-    const termo = semAcento(busca.trim());
-    const grupos = new Map<string, Lancamento[]>();
-    for (const l of lancamentos) {
-      if (filtroTipo !== "todos" && l.tipo !== filtroTipo) continue;
-      const transferencia = l.tipo === "transferencia";
-      if (filtroCategoria && (transferencia || l.categoriaId !== filtroCategoria)) continue;
-      const nomes = [
-        l.descricao,
-        transferencia ? (l.fatura ? "Pagamento de fatura" : "Transferência") : porId.get(l.categoriaId)?.nome,
-        contaPorId.get(l.contaId)?.nome,
-        transferencia && contaPorId.get(l.contaDestinoId)?.nome,
-      ].filter(Boolean).join(" ");
-      if (termo && !semAcento(nomes).includes(termo)) continue;
-      grupos.set(l.data, [...(grupos.get(l.data) ?? []), l]);
-    }
-    return [...grupos];
-  }, [lancamentos, busca, filtroTipo, filtroCategoria, porId, contaPorId]);
+  // Categoria com limite aparece mesmo antes do primeiro gasto
+  const planejadas = categorias.filter((c) => c.limite && !c.arquivada && !gastos.some(([id]) => id === c.id));
 
   const hoje = dataLocal();
   const ativas = contas.filter((c) => !c.arquivada);
@@ -285,81 +335,86 @@ export function App() {
   const pronto = categorias.length > 0 && contas.length > 0;
   const maior = gastos[0]?.[1] ?? 1;
 
+  const [nomeMes, ...resto] = nomeDoMes(mes).split(" ");
+
   return (
     <>
-      <header className="topo">
-        <span className="marca">SimpleFi.</span>
-        <span className="topo-botoes">
-        <button className="botao-icone" onClick={() => setRecorrentesAbertos(true)} aria-label="Recorrentes" title="Recorrentes">
-          <Repeat size={18} />
-        </button>
-        <button className="botao-icone" onClick={() => setDadosAbertos(true)} aria-label="Backup e exportação" title="Backup e exportação">
-          <Database size={18} />
-        </button>
-        <button className="botao-icone" onClick={trocarTema} aria-label={tema === "escuro" ? "Usar tema claro" : "Usar tema escuro"}>
-          {tema === "escuro" ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
-        </span>
+      <header className="cabecalho">
+        <Nome />
+        <div className="topo">
+          <Logo />
+          <nav className="topo-nav" aria-label="Seções">
+            <button onClick={() => setGraficosAbertos(true)} className="vira"><ChartColumn size={18} aria-hidden="true" /><span>Gráficos</span></button>
+            <button onClick={() => setRecorrentesAbertos(true)} className="vira"><Repeat size={18} aria-hidden="true" /><span>Recorrentes</span></button>
+            <button onClick={() => setDadosAbertos(true)} className="vira"><Database size={18} aria-hidden="true" /><span>Dados e segurança</span></button>
+          </nav>
+          <button className="vira" onClick={trocarTema} aria-label={tema === "escuro" ? "Usar tema claro" : "Usar tema escuro"}>
+            {tema === "escuro" ? <Sun size={18} /> : <Moon size={18} />}<span>{tema === "escuro" ? "Tema claro" : "Tema escuro"}</span>
+          </button>
+        </div>
       </header>
 
       <main>
-        <div className="cabecalho">
-          <div>
-            <div className="bolinhas" aria-hidden="true"><i /><i /><i /></div>
-            <h1>{nomeDoMes(mes)}.</h1>
-          </div>
+        <div className="heroi largura" onPointerMove={iluminar}>
+          <h1 key={mes}><span>{nomeMes}</span> <em>{resto.join(" ")}</em></h1>
+          <p className="chamada">{atual && <span key={mes}>{gastos[0] ? <>Maior gasto do mês: <b>{porId.get(gastos[0][0])?.nome}, {formatarCentavos(gastos[0][1])}</b></> : "Nenhuma saída registrada neste mês."}</span>}</p>
           <div className="cabecalho-acoes">
             <nav className="meses" aria-label="Trocar mês">
               <button onClick={() => mudarMes(somarMeses(mes, -1))} aria-label="Mês anterior"><ChevronLeft size={18} /></button>
-              <button onClick={() => mudarMes(hoje.slice(0, 7))} disabled={mes === hoje.slice(0, 7)}>Este mês</button>
+              <button onClick={() => mudarMes(hoje.slice(0, 7))} disabled={mes === hoje.slice(0, 7)}><Rotulo acao="Este mês" /></button>
               <button onClick={() => mudarMes(somarMeses(mes, 1))} aria-label="Próximo mês"><ChevronRight size={18} /></button>
             </nav>
             <button className="botao botao-novo" aria-label="Novo lançamento" disabled={!pronto} onClick={() => setForm({ tipo: "novo" })}>
               <Plus size={20} /><span>Novo lançamento</span>
             </button>
           </div>
-        </div>
-
-        {erro && (
-          <p className="erro" role="alert">{erro}{" "}
-            <button className="link" onClick={() => { void iniciar(); void carregar(mes); }}>Tentar de novo</button>
-          </p>
-        )}
-
+          <Escultura />
         {atual && (
-          <>
             <div className="indicadores">
               <Indicador rotulo="Saldo hoje" valor={atual.saldo} Icone={Wallet} base={cartoes.length ? "contas, sem os cartões" : "todas as contas"} />
               <Indicador rotulo="Entradas" valor={atual.entradas} Icone={ArrowDownLeft} base={comparar(atual.entradas, atual.anterior.entradas)} />
               <Indicador rotulo="Saídas" valor={atual.saidas} Icone={ArrowUpRight} base={comparar(atual.saidas, atual.anterior.saidas)} />
               <Indicador rotulo="Resultado" valor={atual.entradas - atual.saidas} Icone={Scale} base="entradas menos saídas" />
             </div>
+        )}
+        </div>
 
+        <div className="largura conteudo">
+        {erro && (
+          <p className="erro" role="alert">{erro}{" "}
+            <button className="link" onClick={() => { void iniciar(); void carregar(mes); }}><Rotulo acao="Tentar de novo" /></button>
+          </p>
+        )}
+
+        {atual && (
+          <>
+
+            <Pendentes listas={{ categorias, contas, cartoes }} aoEnviar={() => void enviar()} />
             <section className="cartao contas" aria-labelledby="t-contas">
               <div className="cartao-topo">
                 <h2 id="t-contas">Contas</h2>
                 <span className="cartao-links">
-                  <button className="link" onClick={() => setFormConta({ editando: null })}>Nova conta</button>
-                  <button className="link" onClick={() => setFormCartao({ editando: null })}>Novo cartão</button>
+                  <button className="link" onClick={() => setFormConta({ editando: null })}><Rotulo acao="Nova conta" /></button>
+                  <button className="link" onClick={() => setFormCartao({ editando: null })}><Rotulo acao="Novo cartão" /></button>
                 </span>
               </div>
-              <ul className="contas-lista">
+              <ul className="contas-lista" ref={deslizar}>
                 {ativas.map((c) => (
                   <li key={c.id}>
                     <button className="conta" title="Editar conta" onClick={() => setFormConta({ editando: c })}>
-                      <span>{c.nome}</span><b>{formatarCentavos(c.saldo)}</b>
+                      <span><Rotulo acao="Conta">{c.nome}</Rotulo></span><b>{formatarCentavos(c.saldo)}</b>
                     </button>
                   </li>
                 ))}
               </ul>
               {arquivadas.length > 0 && (
                 <details className="arquivadas">
-                  <summary>Arquivadas ({arquivadas.length})</summary>
-                  <ul className="contas-lista">
+                  <summary><Rotulo acao="Arquivadas" /> ({arquivadas.length})</summary>
+                  <ul className="contas-lista" ref={deslizar}>
                     {arquivadas.map((c) => (
                       <li key={c.id}>
                         <button className="conta" title="Abrir conta arquivada" onClick={() => setFormConta({ editando: c })}>
-                          <span>{c.nome}</span><b>{formatarCentavos(c.saldo)}</b>
+                          <span><Rotulo acao="Conta">{c.nome}</Rotulo></span><b>{formatarCentavos(c.saldo)}</b>
                         </button>
                       </li>
                     ))}
@@ -371,15 +426,15 @@ export function App() {
             {cartoes.length > 0 && (
               <section className="cartao contas" aria-labelledby="t-cartoes">
                 <div className="cartao-topo"><h2 id="t-cartoes">Cartões de crédito</h2></div>
-                <ul className="contas-lista">
+                <ul className="contas-lista" ref={deslizar}>
                   {cartoesAtivos.map((c) => (
                     <li key={c.id}><CartaoResumo cartao={c} hoje={hoje} aoAbrir={(m) => setFatura({ cartaoId: c.id, mes: m })} /></li>
                   ))}
                 </ul>
                 {cartoesArquivados.length > 0 && (
                   <details className="arquivadas">
-                    <summary>Cartões arquivados ({cartoesArquivados.length})</summary>
-                    <ul className="contas-lista">
+                    <summary><Rotulo acao="Cartões arquivados" /> ({cartoesArquivados.length})</summary>
+                    <ul className="contas-lista" ref={deslizar}>
                       {cartoesArquivados.map((c) => (
                         <li key={c.id}><CartaoResumo cartao={c} hoje={hoje} aoAbrir={(m) => setFatura({ cartaoId: c.id, mes: m })} /></li>
                       ))}
@@ -395,14 +450,14 @@ export function App() {
                   <h2 id="t-previstos">Previstos</h2>
                   <small className="form-nota">Só contam depois de confirmados</small>
                 </div>
-                <ul>
+                <ul ref={deslizar}>
                   {atual.previstos.map((p) => {
                     const c = p.tipo === "transferencia" ? undefined : porId.get(p.categoriaId);
                     const nome = p.descricao || (c?.nome ?? "Transferência");
                     return (
                       <li key={`${p.recorrenciaId} ${p.data}`} className="previsto">
                         <button className="lancamento" title="Ajustar ou pular" disabled={!pronto} onClick={() => setForm({ tipo: "confirmar", previsto: p })}>
-                          <i style={{ background: c?.cor ?? "var(--suave)" }} />
+                          <Icone categoria={c} />
                           <span className="lancamento-texto">
                             <b>{nome}</b>
                             <small>
@@ -424,86 +479,50 @@ export function App() {
             )}
 
             <div className="colunas">
-              <section className="cartao" aria-labelledby="t-lista">
-                <div className="cartao-topo">
-                  <h2 id="t-lista">Lançamentos</h2>
-                  <label className="busca"><Search size={16} aria-hidden="true" />
-                    <input type="search" placeholder="Buscar" aria-label="Buscar lançamento" value={busca} onChange={(e) => setBusca(e.target.value)} />
-                  </label>
-                </div>
-                <div className="segmentos" role="group" aria-label="Filtrar por tipo">
-                  {([["todos", "Todos"], ["entrada", "Entradas"], ["saida", "Saídas"], ["transferencia", "Transferências"]] as const).map(([v, r]) => (
-                    <button key={v} aria-pressed={filtroTipo === v} onClick={() => setFiltroTipo(v)}>{r}</button>
-                  ))}
-                </div>
-                {dias.length === 0 && (
-                  <p className="vazio">{lancamentos.length ? "Nada encontrado com esses filtros." : "Nenhum lançamento neste mês."}</p>
-                )}
-                {dias.map(([dia, itens]) => (
-                  <div key={dia} className="dia">
-                    <h3>{rotuloDoDia(dia, hoje)}</h3>
-                    <ul>
-                      {itens.map((l) => {
-                        const transferencia = l.tipo === "transferencia";
-                        const c = transferencia ? undefined : porId.get(l.categoriaId);
-                        const titulo = transferencia ? (l.fatura ? "Pagamento de fatura" : "Transferência") : c?.nome;
-                        const conta = contaPorId.get(l.contaId)?.nome;
-                        return (
-                          <li key={l.id}>
-                            <button className="lancamento" disabled={!pronto} onClick={() => abrirLancamento(l)}>
-                              <i style={{ background: c?.cor ?? "var(--suave)" }} />
-                              <span className="lancamento-texto">
-                                <b>{l.descricao || titulo}{l.parcela && <em className="parcela">{l.parcela}/{l.parcelas}</em>}</b>
-                                {(l.descricao || mostrarConta) && (
-                                  <small>
-                                    {l.descricao && titulo}
-                                    {l.descricao && mostrarConta && " · "}
-                                    {mostrarConta && conta}
-                                    {transferencia && <> <ArrowRight size={11} aria-label="para" /> {contaPorId.get(l.contaDestinoId)?.nome}</>}
-                                  </small>
-                                )}
-                              </span>
-                              <span className={`lancamento-valor ${l.tipo}`}>
-                                {transferencia ? "" : l.tipo === "entrada" ? "+ " : "− "}{formatarCentavos(l.valor)}
-                              </span>
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
-              </section>
+              <ListaLancamentos mes={mes} hoje={hoje} lancamentos={lancamentos} categorias={categorias} contas={contas} cartoes={cartoes}
+                categoria={filtroCategoria} aoFiltrarCategoria={setFiltroCategoria} aoAbrir={abrirLancamento} />
 
               <section className="cartao" aria-labelledby="t-cat">
                 <div className="cartao-topo">
-                  <h2 id="t-cat">Saídas por categoria</h2>
-                  {filtroCategoria && <button className="link" onClick={() => setFiltroCategoria("")}>Limpar filtro</button>}
+                  <h2 id="t-cat">Categorias</h2>
+                  {filtroCategoria && <button className="link" onClick={() => setFiltroCategoria("")}><Rotulo acao="Limpar filtro" /></button>}
+                  {!filtroCategoria && <button className="link" onClick={() => setCategoriasAbertas(true)}><Rotulo acao="Editar categorias" /></button>}
                 </div>
-                {gastos.length === 0 && <p className="vazio">Sem saídas neste mês.</p>}
-                <ul className="gastos">
-                  {gastos.map(([id, total]) => (
-                    <li key={id}>
-                      <button aria-pressed={filtroCategoria === id} title="Filtrar a lista"
-                        onClick={() => setFiltroCategoria(filtroCategoria === id ? "" : id)}>
-                        <span className="gasto-nome"><i style={{ background: porId.get(id)?.cor }} />{porId.get(id)?.nome}</span>
-                        <b>{formatarCentavos(total)}</b>
-                        <span className="barra"><i style={{ width: `${(total / maior) * 100}%`, background: porId.get(id)?.cor }} /></span>
-                      </button>
-                    </li>
-                  ))}
+                {gastos.length + planejadas.length === 0 && <p className="vazio">Sem saídas neste mês.</p>}
+                <ul className="gastos" ref={deslizar}>
+                  {[...gastos, ...planejadas.map((c) => [c.id, 0] as const)].map(([id, total]) => {
+                    const c = porId.get(id), limite = c?.limite;
+                    const uso = limite ? total / limite : 0;
+                    return (
+                      <li key={id}>
+                        <button aria-pressed={filtroCategoria === id} title="Filtrar a lista"
+                          onClick={() => setFiltroCategoria(filtroCategoria === id ? "" : id)}>
+                          <span className="gasto-nome"><Icone categoria={c} />{c?.nome}</span>
+                          <b>{formatarCentavos(total)}</b>
+                          <span className="barra"><i style={{ ...pintar(c?.cor ?? "#8d8d92"), width: `${Math.min(1, limite ? uso : total / maior) * 100}%` }} /></span>
+                          {limite && (
+                            <small className={uso > 1 ? "vencida" : undefined}>
+                              {uso > 1 ? `Passou ${formatarCentavos(total - limite)} do limite de ${formatarCentavos(limite)}`
+                                : `${uso >= PERTO ? "Perto do limite: " : ""}${Math.floor(uso * 100)}% de ${formatarCentavos(limite)}`}
+                            </small>
+                          )}
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </section>
             </div>
           </>
         )}
+        </div>
       </main>
 
       <div className="aviso-area" role="status">
         {aviso && (
-          <div className="aviso">{aviso.texto}
-            {aviso.desfazer && <button onClick={() => void desfazer(aviso.desfazer!)}>Desfazer</button>}
-          </div>
+          <Aviso key={aviso.texto}>{aviso.texto}
+            {aviso.desfazer && <button onClick={() => void desfazer(aviso.desfazer!)}><Rotulo acao="Desfazer" /></button>}
+          </Aviso>
         )}
       </div>
 
@@ -514,13 +533,21 @@ export function App() {
           aoSalvar={salvar} aoExcluir={excluir} aoFechar={() => setForm(null)} />
       )}
 
+      {graficosAbertos && (
+        <JanelaGraficos ate={mes < hoje.slice(0, 7) ? mes : hoje.slice(0, 7)} categorias={porId} aoFechar={() => setGraficosAbertos(false)} />
+      )}
+
+      {categoriasAbertas && (
+        <JanelaCategorias categorias={categorias} aoMudar={iniciar} aoFechar={() => setCategoriasAbertas(false)} />
+      )}
+
       {recorrentesAbertos && (
         <JanelaRecorrentes categorias={porId} aoFechar={() => setRecorrentesAbertos(false)}
           aoAbrir={(r) => { setRecorrentesAbertos(false); setForm({ tipo: "recorrente", recorrencia: r }); }} />
       )}
 
       {dadosAbertos && (
-        <JanelaDados mes={mes} aoFechar={() => setDadosAbertos(false)}
+        <JanelaDados mes={mes} aoImportar={() => { setDadosAbertos(false); setImportando(true); }} aoFechar={() => setDadosAbertos(false)}
           aoRestaurar={async (arquivo) => {
             await api.restaurarBackup(arquivo);
             setDadosAbertos(false);
@@ -530,8 +557,20 @@ export function App() {
           }} />
       )}
 
+      {importando && (
+        <JanelaImportar categorias={categorias} contas={ativas} aoFechar={() => setImportando(false)}
+          aoImportar={async ({ lote, importados }) => {
+            setImportando(false);
+            setAviso({
+              texto: importados === 1 ? "1 lançamento importado" : `${importados} lançamentos importados`,
+              desfazer: importados ? async () => { await api.desfazerImportacao(lote); return "Importação desfeita"; } : undefined,
+            });
+            await carregar(mes);
+          }} />
+      )}
+
       {fatura && cartaoAberto && (
-        <JanelaFatura key={`${fatura.cartaoId} ${fatura.mes}`} cartao={cartaoAberto} mes={fatura.mes} contas={ativas} categorias={porId}
+        <JanelaFatura key={fatura.cartaoId} cartao={cartaoAberto} mes={fatura.mes} contas={ativas} categorias={porId}
           aoMudarMes={(m) => setFatura({ ...fatura, mes: m })}
           aoPagar={(d) => concluirConta(api.pagarFatura(cartaoAberto.id, fatura.mes, d), "Pagamento registrado")}
           aoExcluirPagamento={(id) => excluirPorId(id, "Pagamento excluído")}

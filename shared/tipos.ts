@@ -1,6 +1,9 @@
+import { CORES, ICONES } from "./categorias.ts";
+import type { Cor, NomeIcone } from "./categorias.ts";
 import { z } from "zod";
 import { dataValida } from "./datas.ts";
 import { MAX_PARCELAS } from "./parcelas.ts";
+import type { ItemExtrato } from "./extrato.ts";
 
 // As mesmas regras valem no formulário e no servidor.
 const comum = {
@@ -33,6 +36,15 @@ export const esquemaRepeticao = z.object({
   fim: z.string().refine(dataValida, "Data final inválida").nullable().default(null),
 });
 
+export const esquemaCategoria = z.object({
+  nome: z.string("Dê um nome para a categoria").trim().min(1, "Dê um nome para a categoria").max(30, "Use até 30 caracteres"),
+  tipo: z.enum(["entrada", "saida"], "Escolha entrada ou saída"),
+  cor: z.enum(Object.keys(CORES) as Cor[], "Escolha uma cor da lista"),
+  icone: z.enum(Object.keys(ICONES) as NomeIcone[], "Escolha um ícone da lista"),
+  /** Quanto se planeja gastar por mês. Só em categoria de saída. */
+  limite: z.int("Informe um limite válido").positive("O limite precisa ser maior que zero").max(99_999_999_999, "Valor alto demais").nullable().default(null),
+});
+
 export const esquemaConta = z.object({
   nome: z.string("Dê um nome para a conta").trim().min(1, "Dê um nome para a conta").max(40, "Use até 40 caracteres"),
   /** Pode ser negativo, como em uma conta no cheque especial. */
@@ -48,6 +60,16 @@ export const esquemaCartao = z.object({
 });
 
 export const esquemaPagamento = z.object({ valor: comum.valor, contaId: comum.contaId, data: comum.data });
+
+/** Linha do extrato já comparada com o que está no app */
+export interface ItemConferido extends ItemExtrato {
+  situacao: "novo" | "importado" | "parecido";
+  /** "c:" e a categoria, ou "t:" e a outra conta de uma transferência */
+  destino: string;
+  /** O destino veio do histórico */
+  sugerido: boolean;
+}
+export interface ResultadoImportacao { lote: string; importados: number; repetidos: number }
 
 /** Ao editar ou excluir uma parcela: só ela, ou ela e as próximas */
 export type Escopo = "esta" | "proximas";
@@ -77,7 +99,8 @@ export type DadosConta = z.infer<typeof esquemaConta>;
 export type DadosCartao = z.infer<typeof esquemaCartao>;
 export type DadosPagamento = z.infer<typeof esquemaPagamento>;
 
-export interface Categoria { id: string; nome: string; tipo: Exclude<Tipo, "transferencia">; cor: string }
+export type DadosCategoria = z.infer<typeof esquemaCategoria>;
+export type Categoria = DadosCategoria & { id: string; arquivada: boolean };
 export interface Conta extends DadosConta {
   id: string;
   /** Saldo até hoje, já com o saldo inicial. */
@@ -103,6 +126,13 @@ export interface Cartao extends DadosCartao {
   disponivel: number;
   /** Da mais antiga para a mais nova; a aberta sempre está na lista */
   faturas: Fatura[];
+}
+
+export interface Graficos {
+  /** `saldo` é o das contas no fim do mês, ou hoje se o mês não terminou */
+  meses: { mes: string; entradas: number; saidas: number; saldo: number }[];
+  /** Saídas do período, da maior para a menor */
+  categorias: { categoriaId: string; total: number }[];
 }
 
 export interface Backup {
