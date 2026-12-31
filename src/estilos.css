@@ -10,6 +10,7 @@
   --sobre-detalhe: #fff;
   /* O laranja puro só tem leitura em letra grande; no texto comum entra este, mais escuro */
   --detalhe-texto: #bf3812;
+  --positivo: #1c7a3c;
   --texto: #1a1917;
   --medio: #403c36;
   --suave: #5d584f;
@@ -43,8 +44,6 @@
   --brilho-mouse: rgba(255, 255, 255, 0.95);
   --desfoque: blur(14px) saturate(160%);
   --liquido: var(--desfoque);
-  --miolo: blur(3px) saturate(170%);
-  --beira: blur(9px) saturate(230%) brightness(1.12);
   /* Blocos e cartões: vidro fosco. A distorção fica só na barra do topo. */
   --fosco: blur(18px) saturate(125%);
   --vidro-fosco: linear-gradient(135deg, rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.34) 50%, rgba(255, 255, 255, 0.46));
@@ -71,6 +70,7 @@ html[data-tema="escuro"] {
   color-scheme: dark;
   --texto: #f3f0ea;
   --detalhe-texto: #ff8466;
+  --positivo: #63d489;
   --medio: #d6d1c8;
   --suave: #b0aba2;
   --fundo: #131211;
@@ -188,12 +188,59 @@ button:disabled {
 .topo > .vira {
   justify-self: end;
 }
-/* Vidro do iPhone: o Safari não entorta o que está atrás. O efeito vem de camadas: miolo quase limpo,
-   borda grossa mais desfocada e viva, e reflexos de luz no contorno. */
+/* Vidro do iPhone: o Safari não entorta o que está atrás. A barra leva uma cópia da página dentro (Lupa, em Cenario.tsx),
+   e o filtro entorta a cópia. Por cima dela vão a cor do vidro e os reflexos. */
+.lupa {
+  display: none;
+}
 html:not([data-lente]) .topo {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+  background: none;
   isolation: isolate;
+}
+html:not([data-lente]) .lupa {
+  display: block;
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: var(--fundo);
+  text-shadow: none;
+}
+/* Passa um pouco da barra, para o filtro ter de onde puxar imagem nas beiradas */
+.lupa > div {
+  position: absolute;
+  inset: -28px;
+  overflow: hidden;
+  background: var(--fundo);
+  filter: url(#lupa) blur(0.8px);
+}
+.lupa main {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+/* Cópia parada: nada nela pode virar camada própria, ou o Safari ignora o filtro */
+.lupa :is(*, *::before, *::after) {
+  animation: none !important;
+  transition: none !important;
+  will-change: auto !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  /* sombras não se notam na distorção e pesam na rolagem */
+  text-shadow: none !important;
+  box-shadow: none !important;
+}
+.lupa svg:nth-child(n) {
+  filter: none;
+}
+.lupa .indicador:nth-child(n) {
+  transform: none;
+}
+.lupa .botao-novo {
+  display: none;
 }
 html:not([data-lente]) .topo::before,
 html:not([data-lente]) .topo::after {
@@ -205,18 +252,14 @@ html:not([data-lente]) .topo::after {
   pointer-events: none;
 }
 html:not([data-lente]) .topo::before {
-  -webkit-backdrop-filter: var(--miolo);
-  backdrop-filter: var(--miolo);
+  background: var(--vidro);
 }
 html:not([data-lente]) .topo::after {
-  -webkit-backdrop-filter: var(--beira);
-  backdrop-filter: var(--beira);
-  background: linear-gradient(115deg, rgba(255, 255, 255, 0.55), transparent 24% 70%, rgba(255, 255, 255, 0.4));
+  background: linear-gradient(115deg, rgba(255, 255, 255, 0.4), transparent 24% 70%, rgba(255, 255, 255, 0.3));
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, 0.8),
-    inset 0 -1.5px 2px rgba(255, 255, 255, 0.4),
-    inset 0 -10px 14px -10px rgba(60, 40, 25, 0.2);
-  /* some aos poucos em direção ao miolo, como a curva de uma lente */
+    inset 0 -1.5px 2px rgba(255, 255, 255, 0.4);
+  /* some em direção ao miolo, como a curva de uma lente */
   -webkit-mask: linear-gradient(#000, transparent 42% 58%, #000), linear-gradient(90deg, #000, transparent 34px calc(100% - 34px), #000);
   mask: linear-gradient(#000, transparent 42% 58%, #000), linear-gradient(90deg, #000, transparent 34px calc(100% - 34px), #000);
 }
@@ -882,6 +925,30 @@ html:is(.rolando, :has(dialog[open])) .orbita s {
 .indicador:first-child .indicador-icone {
   background: var(--detalhe-fundo);
   color: var(--sobre-detalhe);
+}
+/* Resultado do mês: a cor diz se sobrou ou faltou, e o sinal repete para quem não distingue as cores */
+.positivo {
+  --lado-cor: var(--positivo);
+  --lado-fundo: #1c7a3c;
+}
+.negativo {
+  --lado-cor: var(--detalhe-texto);
+  --lado-fundo: var(--detalhe-fundo);
+}
+.sinal {
+  margin-right: 0.16em;
+  font-size: 1.25em;
+  font-weight: 800;
+  line-height: 0.8;
+  color: var(--lado-cor);
+}
+.indicador:is(.positivo, .negativo) .indicador-icone {
+  background: var(--lado-fundo);
+  color: #fff;
+}
+.indicador:is(.positivo, .negativo) small {
+  font-weight: 700;
+  color: var(--lado-cor);
 }
 .indicador strong {
   font-size: 19pt;
@@ -2392,14 +2459,15 @@ html[data-tema="escuro"] .conteudo::before {
   }
 }
 @media (prefers-reduced-transparency: reduce) {
+  html:not([data-lente]) .lupa {
+    display: none;
+  }
   :root,
   html[data-tema="escuro"],
   .janela,
   .lista-lugar {
     --desfoque: none;
     --liquido: none;
-    --miolo: none;
-    --beira: none;
     --fosco: none;
     --vidro: var(--solido);
     --vidro-fosco: var(--solido);

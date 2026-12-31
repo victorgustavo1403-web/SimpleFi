@@ -6,7 +6,7 @@ import { flushSync } from "react-dom";
 import { deslizar, despedir, dissolver } from "./movimento.ts";
 import { api, FalhaDeRede } from "./api.ts";
 import { enviarFila, fila, listas, usePendentes } from "./fila.ts";
-import { Escultura, iluminar } from "./Cenario.tsx";
+import { Escultura, iluminar, Lupa } from "./Cenario.tsx";
 import { FormCartao } from "./FormCartao.tsx";
 import { FormConta } from "./FormConta.tsx";
 import { FormLancamento } from "./FormLancamento.tsx";
@@ -31,11 +31,13 @@ import type { Cartao, Categoria, Conta, DadosConta, DadosLancamento, Escopo, Lan
 /** A partir de quanto do limite o app avisa */
 const PERTO = 0.8;
 
-function Indicador({ rotulo, valor, Icone, base }: { rotulo: string; valor: number; Icone: LucideIcon; base: string }) {
+/** Com `sinal`, o valor ganha um + verde ou um − laranja na frente. */
+function Indicador({ rotulo, valor, Icone, base, sinal }: { rotulo: string; valor: number; Icone: LucideIcon; base: string; sinal?: boolean }) {
+  const lado = sinal && valor ? (valor > 0 ? "positivo" : "negativo") : "";
   return (
-    <section className="cartao indicador" aria-label={rotulo}>
+    <section className={`cartao indicador ${lado}`} aria-label={rotulo}>
       <h2><span className="indicador-icone"><Icone size={15} /></span>{rotulo}</h2>
-      <strong key={valor}>{formatarCentavos(valor)}</strong>
+      <strong key={valor}>{lado && <span className="sinal">{valor > 0 ? "+" : "−"}</span>}{formatarCentavos(lado ? Math.abs(valor) : valor)}</strong>
       <small>{base}</small>
     </section>
   );
@@ -342,6 +344,7 @@ export function App() {
       <header className="cabecalho">
         <Nome />
         <div className="topo">
+          <Lupa />
           <Logo />
           <nav className="topo-nav" aria-label="Seções">
             <button onClick={() => setGraficosAbertos(true)} className="vira"><ChartColumn size={18} aria-hidden="true" /><span>Gráficos</span></button>
@@ -374,7 +377,8 @@ export function App() {
               <Indicador rotulo="Saldo hoje" valor={atual.saldo} Icone={Wallet} base={cartoes.length ? "contas, sem os cartões" : "todas as contas"} />
               <Indicador rotulo="Entradas" valor={atual.entradas} Icone={ArrowDownLeft} base={comparar(atual.entradas, atual.anterior.entradas)} />
               <Indicador rotulo="Saídas" valor={atual.saidas} Icone={ArrowUpRight} base={comparar(atual.saidas, atual.anterior.saidas)} />
-              <Indicador rotulo="Resultado" valor={atual.entradas - atual.saidas} Icone={Scale} base="entradas menos saídas" />
+              <Indicador rotulo="Resultado" valor={atual.entradas - atual.saidas} Icone={Scale} sinal
+                base={atual.entradas > atual.saidas ? "sobrou no mês" : atual.entradas < atual.saidas ? "faltou no mês" : "entradas menos saídas"} />
             </div>
         )}
         </div>

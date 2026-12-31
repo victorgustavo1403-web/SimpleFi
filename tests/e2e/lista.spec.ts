@@ -15,22 +15,23 @@ async function preencher(page: Page, descricao: string, valor = "10", categoria 
   await page.getByRole("button", { name: "Salvar" }).click();
 }
 
-test("a lista começa curta, mostra mais, e o filtro procura em tudo", async ({ page, request }) => {
+test("a lista começa curta, mostra mais, e o filtro procura em tudo", async ({ page, request, isMobile }) => {
+  const mes = isMobile ? "2020-03" : "2020-05"; // computador e celular dividem o mesmo banco
   const conta = (await (await request.get("/api/contas")).json())[0].id;
   const categorias = await (await request.get("/api/categorias")).json() as { id: string; nome: string }[];
   const id = (nome: string) => categorias.find((c) => c.nome === nome)!.id;
   const nome = unico("Linha"), nova = unico("Reserva");
   const outra = (await (await request.post("/api/contas", { data: { nome: nova, saldoInicial: 0 } })).json()).id;
   const lancar = (i: number, contaId: string, categoria: string) => request.post("/api/lancamentos", {
-    data: { tipo: "saida", valor: 100, descricao: `${nome} n${i}`, categoriaId: id(categoria), contaId, data: "2020-03-10" },
+    data: { tipo: "saida", valor: 100, descricao: `${nome} n${i}`, categoriaId: id(categoria), contaId, data: `${mes}-10` },
   });
   for (let i = 0; i < 12; i++) await lancar(i, conta, "Mercado");
   await lancar(99, outra, "Lazer");
-  // O app abre sempre no mês atual: aqui ele recebe março de 2020, onde só há estes lançamentos
+  // O app abre sempre no mês atual: aqui ele recebe um mês antigo, onde só há estes lançamentos
   await page.route(/\/api\/meses\/\d{4}-\d{2}$/, async (rota) => {
     const pedido = new URL(rota.request().url());
-    const marco = await (await rota.fetch({ url: new URL("/api/meses/2020-03", pedido).href })).json() as object;
-    await rota.fulfill({ json: { ...marco, mes: pedido.pathname.slice(-7) } });
+    const antigo = await (await rota.fetch({ url: new URL(`/api/meses/${mes}`, pedido).href })).json() as object;
+    await rota.fulfill({ json: { ...antigo, mes: pedido.pathname.slice(-7) } });
   });
   await page.goto("/");
   const linhas = page.locator(".dias .lancamento");
@@ -77,7 +78,9 @@ test("limite por categoria mostra o uso e avisa quando passa", async ({ page }) 
 
 test("importa um extrato, não repete e desfaz", async ({ page }) => {
   const nome = unico("Padaria"), hoje = await page.evaluate(() => new Date().toLocaleDateString("pt-BR"));
-  const arquivo = { name: "extrato.csv", mimeType: "text/csv", buffer: Buffer.from(`Data;Descrição;Valor\n${hoje};${nome};-7,50\n${hoje};${nome};-7,50\n`) };
+  // valor diferente a cada vez: um igual, no mesmo dia, viria desmarcado como "Parece já lançado"
+  const valor = `-${Math.floor(Math.random() * 9000) + 1000},50`;
+  const arquivo = { name: "extrato.csv", mimeType: "text/csv", buffer: Buffer.from(`Data;Descrição;Valor\n${hoje};${nome};${valor}\n${hoje};${nome};${valor}\n`) };
   const escolherArquivo = async () => {
     await page.getByRole("button", { name: "Dados e segurança" }).click();
     await page.getByRole("button", { name: "Importar extrato" }).click();
